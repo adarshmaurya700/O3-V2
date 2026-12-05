@@ -1,0 +1,362 @@
+.o3-benchmark {
+  --bench-ink: #15294b;
+  --bench-muted: #50647b;
+  --bench-line: #dce5ef;
+  --bench-blue: #2069b7;
+  --bench-light: #67a5df;
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  color: var(--bench-ink);
+  font-variant-numeric: tabular-nums;
+}
+.bench-toolbar,
+.bench-heading,
+.bench-switch,
+.bench-legend,
+.bench-stat {
+  display: flex;
+  align-items: center;
+}
+.bench-toolbar,
+.bench-heading {
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.bench-switch {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.bench-switch button {
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 6px;
+  padding: 7px 12px;
+  font-size: 0.875rem;
+  color: #455a73;
+}
+.bench-switch button:hover {
+  background: #eef4fc;
+}
+.bench-switch button[aria-pressed="true"] {
+  background: #dceafd;
+  color: #15467d;
+  border-color: #c8ddf6;
+}
+.bench-scope {
+  color: var(--bench-muted);
+  font-size: 0.8125rem;
+}
+.bench-stats,
+.bench-columns {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.bench-stats {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.bench-columns {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.bench-columns > :only-child {
+  grid-column: 1 / -1;
+}
+.bench-stat,
+.o3-benchmark .bench-panel {
+  border: 1px solid var(--bench-line);
+  background: #fff;
+  border-radius: 9px;
+  box-shadow: 0 2px 7px rgb(29 58 98 / 0.035);
+  min-width: 0;
+}
+.bench-stat {
+  padding: 15px 14px;
+  gap: 12px;
+}
+.bench-symbol {
+  width: 39px;
+  height: 39px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: #ebf3fd;
+  color: #216abd;
+}
+.bench-symbol-shield {
+  background: #e6f5ed;
+  color: #22794d;
+}
+.bench-stat-label {
+  color: #344863;
+  line-height: 1.25;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+.bench-stat strong {
+  display: block;
+  font-size: clamp(1.35rem, 2.05vw, 2rem);
+  line-height: 1.15;
+  margin: 5px 0 2px;
+  letter-spacing: -0.045em;
+}
+.bench-stat small {
+  line-height: 1.35;
+  color: var(--bench-muted);
+  font-size: 0.76rem;
+}
+.o3-benchmark .bench-panel {
+  margin: 0;
+  padding: clamp(15px, 1.6vw, 23px);
+}
+.o3-benchmark .bench-panel h2 {
+  margin: 0;
+  color: var(--bench-ink);
+  font-size: 1.06rem;
+}
+.o3-benchmark .bench-panel p {
+  margin: 6px 0 12px;
+  font-size: 0.855rem;
+  color: var(--bench-muted);
+  line-height: 1.5;
+}
+.bench-legend {
+  gap: 16px;
+  flex-wrap: wrap;
+  margin: 0 0 9px;
+}
+.bench-legend span,
+.bench-values li > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.8rem;
+}
+.bench-swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.o3-benchmark .tone-0 {
+  background: var(--bench-blue);
+}
+.o3-benchmark .tone-1 {
+  background: var(--bench-light);
+}
+.bench-chart-rows {
+  border-top: 1px solid var(--bench-line);
+}
+.bench-chart-row {
+  display: grid;
+  grid-template-columns: minmax(66px, 27%) 1fr;
+  gap: 9px;
+  align-items: center;
+  padding: 6px 0;
+  min-height: 36px;
+}
+.bench-chart-row + .bench-chart-row {
+  border-top: 1px solid #edf1f6;
+}
+.bench-chart-name {
+  color: #455a71;
+  font-size: 0.8rem;
+  line-height: 1.3;
+}
+.bench-accent .bench-chart-name {
+  color: #164c87;
+  font-weight: 650;
+}
+.bench-measure {
+  display: grid;
+  grid-template-columns: 1fr 47px;
+  align-items: center;
+  gap: 7px;
+}
+.bench-measure > span {
+  color: #41536b;
+  text-align: right;
+  font-size: 0.76rem;
+  line-height: 1.25;
+}
+.bench-track {
+  width: 100%;
+  background-color: #eff4fa;
+  height: 6px;
+  border-radius: 4px;
+}
+.bench-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+}
+.bench-heading select {
+  min-width: 0;
+  margin: 0;
+  padding: 5px 8px;
+  font-size: 0.8rem;
+}
+.bench-breakdown {
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  flex-wrap: wrap;
+  gap: 18px;
+  margin: 19px 0 2px;
+}
+.bench-donut {
+  flex: none;
+  width: clamp(116px, 11vw, 154px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  padding: 17px;
+  display: grid;
+  place-items: stretch;
+}
+.bench-donut > div {
+  background: #fff;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+}
+.bench-donut strong {
+  font-size: 1.32rem;
+  letter-spacing: -0.04em;
+}
+.bench-donut small {
+  color: var(--bench-muted);
+  font-size: 0.75rem;
+}
+.bench-values {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  min-width: 145px;
+  flex: 1;
+}
+.bench-values li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  padding: 5px 0;
+}
+.bench-values li strong {
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+.bench-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+  min-width: 0;
+  margin-top: 12px;
+}
+.bench-scroll:focus-visible {
+  outline: 2px solid #2279c8;
+  outline-offset: 1px;
+}
+.o3-benchmark table {
+  border-spacing: 0;
+  width: 100%;
+  font-size: 0.83rem;
+}
+.o3-benchmark td,
+.o3-benchmark th {
+  padding: 9px 8px;
+  border-bottom: 1px solid #e5ecf4;
+  color: #32465e;
+  background: transparent;
+}
+.o3-benchmark thead th {
+  background: #f4f7fc;
+  color: #43566d;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  font-weight: 600;
+}
+.o3-benchmark tbody th,
+.o3-benchmark .bench-treatment {
+  color: #233a55;
+  font-size: 0.82rem;
+  font-weight: 550;
+  text-align: left;
+}
+.o3-benchmark .bench-treatment {
+  text-transform: none;
+}
+.o3-benchmark td {
+  white-space: nowrap;
+}
+.o3-benchmark tbody tr:last-child > * {
+  border-bottom: 0;
+}
+.o3-benchmark tbody .bench-highlight > * {
+  background: #eaf3ff;
+  color: #13477f;
+  font-weight: 650;
+}
+.bench-new-results {
+  display: grid;
+  gap: 14px;
+}
+.bench-caveat {
+  margin-top: 9px !important;
+  color: #63758a !important;
+  font-size: 0.79rem !important;
+}
+@media (max-width: 1150px) {
+  .bench-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .bench-symbol {
+    width: 36px;
+    height: 36px;
+  }
+}
+@media (max-width: 980px) {
+  .bench-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 560px) {
+  .bench-toolbar {
+    gap: 7px;
+  }
+  .bench-scope {
+    padding-left: 3px;
+  }
+  .bench-switch {
+    gap: 2px;
+  }
+  .bench-switch button {
+    padding: 6px 8px;
+    font-size: 0.8rem;
+  }
+  .bench-stats {
+    gap: 8px;
+  }
+  .bench-stat {
+    gap: 7px;
+    padding: 10px;
+    align-items: flex-start;
+  }
+  .bench-symbol {
+    width: 28px;
+    height: 28px;
+  }
+  .bench-symbol svg {
+    width: 17px;
+    height: 17px;
+  }
+  .bench-stat-label {
+    font-size: 0.77rem;
+  }
+  .bench-breakdown {
+    gap: 12px;
+  }
+}

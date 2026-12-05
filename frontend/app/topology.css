@@ -1,0 +1,723 @@
+.net-surface,
+.net-metric {
+  color: #172b44;
+  border: 1px solid #d9e4ef;
+  border-radius: 10px;
+  background: var(--surface, #fff);
+}
+.net-overview,
+.net-workspace {
+  min-width: 0;
+}
+.net-overview {
+  margin-bottom: 16px;
+}
+.net-panel-head,
+.net-toolbar,
+.net-panel-actions,
+.net-heading,
+.net-segment,
+.net-metric,
+.net-inspector-title,
+.net-tabs,
+.net-legend {
+  display: flex;
+  align-items: center;
+}
+.net-panel-head {
+  padding: 16px 20px;
+  justify-content: space-between;
+  gap: 14px;
+  border-bottom: 1px solid #e3ebf3;
+}
+.net-panel-actions,
+.net-heading {
+  gap: 12px;
+}
+.net-heading > svg {
+  color: #2469a6;
+  flex: none;
+}
+.net-heading h2,
+.net-heading p {
+  margin: 0;
+}
+.net-heading h2 {
+  font-size: 1.07rem;
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+  font-weight: 680;
+}
+.net-heading p {
+  margin-top: 3px;
+  color: #596d84;
+  font-size: 0.82rem;
+}
+.net-segment {
+  padding: 2px;
+  border: 1px solid #dce5ef;
+  border-radius: 6px;
+  background: #fbfcfe;
+}
+.net-segment button,
+.net-tabs button {
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #546881;
+  padding: 6px 10px;
+  font-size: 0.78rem;
+  font-weight: 550;
+}
+.net-segment button[aria-pressed="true"] {
+  background: #e0effb;
+  color: #173b60;
+  box-shadow: 0 1px 2px #244d6b0c;
+}
+.net-panel-actions .net-icon-button,
+.net-toolbar .net-icon-button,
+.net-inspector-title .net-icon-button {
+  display: inline-flex;
+  width: 32px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid #dbe5ef;
+  border-radius: 5px;
+  background: transparent;
+  color: #3a546f;
+}
+.net-panel-actions .net-icon-button {
+  border: 0;
+}
+.net-icon-button:hover,
+.net-tabs button:hover,
+.net-segment button:hover {
+  background: #eef4f9;
+}
+.net-preview-scroll {
+  padding: 10px 18px 13px;
+  background: linear-gradient(155deg, #fff 20%, #f7fafd);
+  border-radius: 0 0 10px 10px;
+  overflow-x: auto;
+}
+.net-preview-scroll:focus-visible {
+  outline: 2px solid #4185d9;
+  outline-offset: -2px;
+}
+.net-preview {
+  width: 100%;
+  min-width: 740px;
+  height: clamp(194px, 18vw, 243px);
+  position: relative;
+  margin: 0 auto;
+}
+.net-preview-lines {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.net-preview-lines path {
+  fill: none;
+  stroke: #9cafc4;
+  stroke-width: 1.1;
+  vector-effect: non-scaling-stroke;
+}
+.net-preview-lines circle {
+  fill: #91a6bd;
+}
+.net-preview-card,
+.net-flow-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid #d9e5eb;
+  background: linear-gradient(135deg, #fff, #f1f8f7);
+  color: #183344;
+  border-radius: 7px;
+  box-shadow: 0 2px 5px #0e294008;
+}
+.net-preview-card {
+  position: absolute;
+  left: var(--node-x);
+  top: var(--node-y);
+  transform: translate(-50%, -50%);
+  justify-content: center;
+  width: 14.8%;
+  height: 40px;
+  padding: 6px 9px;
+  font-size: clamp(0.69rem, 0.83vw, 0.83rem);
+  line-height: 1.1;
+  font-weight: 590;
+}
+.net-preview-card > svg,
+.net-flow-card > svg {
+  flex: none;
+  color: #37586a;
+}
+.net-preview-card small {
+  display: block;
+  margin-top: 3px;
+  color: #5d7284;
+  font-size: 0.66rem;
+  line-height: 1.1;
+  font-weight: 450;
+}
+.net-preview-card.net-branch,
+.net-preview-card.net-focal {
+  width: 19%;
+  height: 45px;
+  background: linear-gradient(140deg, #fff, #f1f5f9);
+}
+.net-preview-card.net-focal,
+.net-flow-card.net-focal {
+  color: #103b66;
+  border-color: #84b7e3;
+  background: linear-gradient(140deg, #f2f9ff, #dceefa);
+}
+.net-preview-card.net-focal > svg,
+.net-flow-card.net-focal > svg {
+  color: #186fad;
+}
+.net-preview-card:hover,
+.net-preview-card:focus-visible,
+.react-flow__node-asset:focus-visible .net-flow-card {
+  border-color: #6392bb;
+  box-shadow: 0 0 0 2px #4382b42a;
+}
+.net-dot {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.net-dot.net-normal {
+  background: #239a64;
+}
+.net-dot.net-attention {
+  background: #d99720;
+}
+.net-dot.net-risk {
+  background: #d0444a;
+}
+.net-preview-card > .net-dot,
+.net-flow-card > .net-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+}
+.net-preview-card.net-attention,
+.net-flow-card.net-attention {
+  background: linear-gradient(140deg, #fffdfa, #fff2d9);
+  border-color: #efce90;
+}
+.net-preview-card.net-risk,
+.net-flow-card.net-risk {
+  background: linear-gradient(140deg, #fffcfc, #fce9ea);
+  border-color: #e6a6ab;
+}
+.net-dependency-view {
+  display: grid;
+  grid-template-columns: 0.85fr 1fr 1fr;
+  align-items: start;
+  min-height: 212px;
+  gap: 18px;
+  padding: 20px;
+}
+
+.net-forecast {
+  margin-top: 18px;
+  padding: 12px;
+  border: 1px solid #d6e5f4;
+  border-radius: 8px;
+  background: #f5f9fe;
+}
+.net-forecast h4 {
+  margin: 0 0 5px;
+}
+.net-forecast p {
+  margin: 0 0 8px;
+  font-size: 0.78rem;
+  color: #536b84;
+}
+.net-forecast ul {
+  list-style: none;
+  display: grid;
+  gap: 5px;
+  padding: 0;
+  margin: 0;
+}
+.net-forecast li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 8px;
+  align-items: baseline;
+  font-size: 0.78rem;
+}
+.net-forecast li small,
+.net-forecast-verification {
+  color: #596e84;
+}
+.net-forecast-verification {
+  display: block;
+  margin-top: 8px;
+}
+.net-dependency-view h3,
+.net-inspector h4 {
+  margin: 0 0 9px;
+  font-weight: 650;
+  font-size: 0.83rem;
+  color: #253e57;
+}
+.net-dependency-view h3 {
+  margin-top: 2px;
+}
+.net-dependency-view p,
+.net-inspector p {
+  color: #5a6b7e;
+  font-size: 0.82rem;
+  margin: 8px 0;
+}
+.net-dependency-view label,
+.net-toolbar label {
+  margin: 0;
+}
+.net-dependency-view select {
+  width: 100%;
+}
+.net-related,
+.net-inspector-incidents {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.net-related {
+  display: grid;
+  gap: 5px;
+}
+.net-related button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 8px;
+  border: 1px solid #dae5ee;
+  background: #f8fafc;
+  color: #283f54;
+  border-radius: 5px;
+  text-align: left;
+  font-size: 0.8rem;
+  padding: 6px 8px;
+  font-weight: 500;
+}
+.net-related svg {
+  color: #54728c;
+  flex: none;
+}
+.net-related button:hover {
+  background: #eaf3fa;
+  border-color: #a4bfd5;
+}
+.net-related small {
+  margin-left: auto;
+  color: #596e81;
+  font-size: 0.69rem;
+}
+.net-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.net-metric {
+  padding: 16px;
+  gap: 12px;
+  background: linear-gradient(120deg, #f3f8ff, #fff);
+}
+.net-metric-icon,
+.net-inspector-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  color: #295779;
+  background: #e5f1fc;
+}
+.net-metric-icon.net-risk {
+  color: #ae3e45;
+  background: #fee9ea;
+}
+.net-metric small {
+  font-size: 0.77rem;
+  color: #455b70;
+}
+.net-metric strong {
+  font-size: 1.5rem;
+  line-height: 1.12;
+  display: block;
+  margin-top: 3px;
+}
+.net-toolbar {
+  flex-wrap: wrap;
+  gap: 9px;
+  padding: 12px;
+  border-bottom: 1px solid #dce6f1;
+}
+.net-toolbar label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  height: 33px;
+  border: 1px solid #d3dfec;
+  border-radius: 5px;
+  font-size: 0.74rem;
+  line-height: 1.2;
+  color: #5b7084;
+}
+.net-toolbar select,
+.net-toolbar input {
+  border: 0;
+  border-radius: 0;
+  outline-offset: 0;
+  background: transparent;
+  color: #203a55;
+  width: auto;
+  min-width: 0;
+  min-height: 30px;
+  margin: 0;
+  padding: 3px;
+  font-size: 0.78rem;
+}
+.net-toolbar label.net-search {
+  margin-left: auto;
+  color: #72869b;
+}
+.net-toolbar .net-search input {
+  width: 170px;
+}
+.net-map-shell {
+  overflow: hidden;
+}
+.net-map-body {
+  display: grid;
+  min-height: 435px;
+}
+.net-map-body.net-has-inspector {
+  grid-template-columns: minmax(0, 1fr) minmax(215px, 24%);
+}
+.net-canvas {
+  position: relative;
+  height: clamp(420px, 43vw, 580px);
+  min-width: 0;
+  background: linear-gradient(140deg, #fcfdff, #f2f7fb);
+}
+.net-flow-card {
+  width: 145px;
+  height: 44px;
+  padding: 6px 13px 6px 9px;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.18;
+  font-weight: 560;
+  cursor: pointer;
+}
+.net-flow-card .react-flow__handle {
+  width: 2px;
+  height: 2px;
+  opacity: 0;
+  min-width: 0;
+  min-height: 0;
+  border: none;
+}
+.net-flow-card.net-selected,
+.react-flow__node-asset.selected .net-flow-card {
+  border-color: #598ab5;
+  box-shadow: 0 0 0 2px #5f9ac327;
+}
+.net-inspector {
+  min-width: 0;
+  min-height: 100%;
+  padding: 15px;
+  align-self: stretch;
+  border-left: 1px solid #dce6ef;
+  background: #fff;
+}
+.net-inspector-title {
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.net-inspector-title .net-icon-button {
+  margin-left: auto;
+  align-self: flex-start;
+  width: 24px;
+  height: 24px;
+  border: 0;
+}
+.net-inspector-title h3 {
+  margin: 0;
+  line-height: 1.15;
+  font-size: 0.98rem;
+  font-weight: 650;
+}
+.net-inspector-title small {
+  font-size: 0.7rem;
+  color: #5b7085;
+  margin-top: 4px;
+}
+.net-tabs {
+  border-bottom: 1px solid #dde6ef;
+  gap: 3px;
+  margin-bottom: 11px;
+}
+.net-tabs button {
+  border-radius: 0;
+  margin-bottom: -1px;
+  padding: 6px 4px;
+  font-size: 0.73rem;
+}
+.net-tabs button[aria-pressed="true"] {
+  color: #185783;
+  border-bottom: 2px solid #357ca7;
+}
+.net-facts {
+  margin: 0 0 19px;
+}
+.net-facts > div {
+  display: flex;
+  gap: 7px;
+  align-items: baseline;
+  justify-content: space-between;
+  border-bottom: 1px solid #eef2f6;
+  padding: 8px 0;
+  font-size: 0.74rem;
+}
+.net-facts dt {
+  color: #5d7285;
+}
+.net-facts dd {
+  text-align: right;
+  color: #233a4e;
+}
+.net-inspector h4:not(:first-child) {
+  margin-top: 15px;
+}
+.net-inspector h4 span {
+  color: #687c90;
+  font-weight: 500;
+  margin-left: 3px;
+}
+.net-inspector-incidents li {
+  margin: 5px 0 10px;
+}
+.net-inspector-incidents button {
+  border: 0;
+  color: #1b5d91;
+  padding: 0;
+  font-size: 0.82rem;
+}
+.net-inspector-incidents small {
+  font-size: 0.72rem;
+}
+.net-investigate {
+  color: #fff;
+  background: #164261;
+  border-color: #164261;
+  font-size: 0.81rem;
+  width: 100%;
+  margin-top: 22px;
+}
+.net-investigate:hover {
+  background: #235979;
+}
+.net-legend {
+  position: absolute;
+  bottom: 15px;
+  right: 10px;
+  background: #ffffffef;
+  border: 1px solid #dce5ed;
+  padding: 6px 8px;
+  gap: 9px;
+  border-radius: 5px;
+  flex-wrap: wrap;
+  justify-content: center;
+  pointer-events: none;
+  font-size: 0.66rem;
+  color: #4b6378;
+}
+.net-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.net-dashed-key::before {
+  content: "";
+  width: 13px;
+  border-top: 1px dashed #6d86a0;
+}
+.net-canvas .react-flow__controls {
+  box-shadow: 0 1px 5px #1b38521a;
+  border: 1px solid #d1dfe9;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.net-canvas .react-flow__controls-button {
+  width: 27px;
+  height: 27px;
+  border: 0;
+  border-radius: 0;
+  background: white;
+  color: #3d5a70;
+}
+.net-canvas .react-flow__controls-button + .react-flow__controls-button {
+  border-top: 1px solid #e0e7ef;
+}
+.net-canvas .react-flow__attribution {
+  font-size: 8px;
+  color: #738696;
+  background: #ffffffa6;
+}
+.net-empty {
+  padding: 36px;
+  color: #5f7487;
+  text-align: center;
+}
+.net-map-expanded {
+  position: fixed;
+  z-index: 50;
+  inset: 12px;
+  background: white;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 0 0 18px #20374855;
+}
+.net-map-expanded .net-map-body {
+  flex: 1;
+  min-height: 0;
+}
+.net-map-expanded .net-canvas {
+  height: 100%;
+  min-height: 250px;
+}
+.net-map-expanded .net-inspector {
+  overflow: auto;
+}
+@media (max-width: 1100px) {
+  .net-map-body.net-has-inspector {
+    grid-template-columns: minmax(0, 1fr) 205px;
+  }
+  .net-metric {
+    padding: 12px;
+    gap: 8px;
+  }
+  .net-metric-icon {
+    width: 30px;
+    height: 30px;
+  }
+}
+@media (max-width: 800px) {
+  .net-panel-head {
+    padding: 12px;
+  }
+  .net-dependency-view {
+    grid-template-columns: 1fr 1fr;
+  }
+  .net-dependency-view > label {
+    grid-column: 1/-1;
+  }
+  .net-map-body.net-has-inspector {
+    grid-template-columns: 1fr;
+  }
+  .net-inspector {
+    border-left: 0;
+    border-top: 1px solid #dae5ef;
+  }
+  .net-canvas {
+    height: 360px;
+  }
+  .net-map-expanded .net-map-body {
+    overflow: auto;
+    display: block;
+  }
+  .net-map-expanded .net-canvas {
+    height: 70%;
+  }
+  .net-map-expanded .net-inspector {
+    min-height: 0;
+  }
+}
+@media (max-width: 620px) {
+  .net-panel-head {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .net-panel-actions {
+    margin-left: auto;
+  }
+  .net-preview-scroll {
+    padding: 10px;
+  }
+  .net-preview {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-areas:
+      "backbone backbone backbone"
+      "medical_monitor entry_control climate"
+      "sensor lock temp"
+      "care_console reader air";
+    gap: 6px;
+    min-width: 0;
+    height: auto;
+  }
+  .net-preview-lines {
+    display: none;
+  }
+  .net-preview button.net-preview-card {
+    position: relative;
+    inset: auto;
+    transform: none;
+    width: 100%;
+    height: auto;
+    min-height: 43px;
+    gap: 5px;
+    padding: 6px;
+  }
+  .net-preview button.net-preview-card.net-focal {
+    justify-self: center;
+    width: min(100%, 170px);
+    margin-bottom: 2px;
+  }
+  .net-preview-card > svg {
+    width: 16px;
+    height: 16px;
+  }
+  .net-preview-card.net-branch small {
+    display: none;
+  }
+  .net-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+  .net-toolbar .net-search {
+    flex: 1;
+  }
+  .net-toolbar .net-search input {
+    width: 100%;
+  }
+  .net-legend {
+    max-width: 75%;
+  }
+  .net-dependency-view {
+    gap: 10px;
+    padding: 12px;
+  }
+}
