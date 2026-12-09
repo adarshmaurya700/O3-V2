@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ClipboardPenLine } from "lucide-react";
 import {
   AnalystActor,
   Classification,
@@ -50,7 +51,7 @@ export function CaseWorkflow({
 
   return (
     <section className="panel case-workflow" aria-labelledby="case-workflow-heading">
-      <h2 id="case-workflow-heading">Case workflow</h2>
+      <h2 id="case-workflow-heading" tabIndex={-1}><ClipboardPenLine size={16} aria-hidden="true" />Case workflow</h2>
       <dl className="case-workflow-summary">
         <div><dt>Case status</dt><dd>{title(record.status)}</dd></div>
         <div><dt>Assigned to</dt><dd>{record.assignee ?? "Unassigned"}</dd></div>
@@ -96,7 +97,7 @@ export function CaseWorkflow({
               maxLength={2000}
               rows={3}
               onChange={(event) => setNote(event.target.value)}
-              placeholder="Record your findings or explain why you are escalating or resolving the case."
+              placeholder="Record findings or explain a handoff or resolution."
             />
           </label>
           <div className="actions">

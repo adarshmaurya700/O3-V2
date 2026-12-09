@@ -21,6 +21,7 @@ import {
   Incident,
   Snap,
   pct,
+  read,
   title,
   utcTimestamp,
 } from "./types";
@@ -390,6 +391,7 @@ const presets = [
 
 type ArenaStrategy = {
   cases: number;
+  threat_cases: number;
   threat_containment_rate: number;
   case_detection_recall: number;
   false_positive_cases: number;
@@ -405,10 +407,16 @@ type ArenaCase = {
   family: string;
   seed: number;
   expected: string;
+  detected_incidents: number;
   elapsed_ms: number;
   scenario_sha256: string;
   detection: { index: number; device: string; truth: boolean; flagged: boolean; score: number }[];
-  strategies: Record<string, { proposed_actions: Record<string, string>; failures: string[] }>;
+  strategies: Record<string, {
+    proposed_actions: Record<string, string>;
+    human_review_required: boolean;
+    verification: { passed: boolean; rollback_performed: boolean; rollback_restored_baseline: boolean };
+    failures: string[];
+  }>;
 };
 type ArenaResult = {
   suite: string;
@@ -426,79 +434,129 @@ type ArenaJob = {
   id: string;
   suite: string;
   seed: number;
-  status: "queued" | "running" | "complete" | "cancelled" | "failed";
+  status: "queued" | "running" | "complete" | "cancelled" | "failed" | "interrupted";
   progress: number;
   total: number;
+  count: number;
+  families: string[];
+  retry_of?: string | null;
   current_family?: string | null;
   result?: ArenaResult | null;
   error?: string | null;
 };
+type ArenaJobSummary = Omit<ArenaJob, "result">;
+type ArenaJobLookup = { requestedId?: string; job: ArenaJob | null; error?: string };
 
-function ArenaPanel() {
-  const [job, setJob] = useState<ArenaJob | null>(null);
+type ArenaCatalog = {
+  families: { id: string; description: string }[];
+  quick_default_count: number; comprehensive_default_count: number; maximum_count: number;
+};
+
+function arenaJobLabel(status: ArenaJob["status"]) {
+  return status.charAt(0).toUpperCase() + status.slice(1);
+}
+
+function arenaJobActive(status?: ArenaJob["status"]) {
+  return status === "queued" || status === "running";
+}
+
+export function Crucible({ jobId, onSelectJob }: { jobId?: string; onSelectJob: (id: string) => void }) {
+  const [lookup, setLookup] = useState<ArenaJobLookup | null>(null);
+  const [savedJobs, setSavedJobs] = useState<ArenaJobSummary[]>([]);
+  const [historyError, setHistoryError] = useState("");
+  const [catalog, setCatalog] = useState<ArenaCatalog | null>(null);
+  const [catalogOpen, setCatalogOpen] = useState(true);
+  const [families, setFamilies] = useState<string[]>([]);
+  const [count, setCount] = useState("");
+  const [catalogError, setCatalogError] = useState("");
+  const [failedOnly, setFailedOnly] = useState(true);
+  const [page, setPage] = useState(0);
   const [suite, setSuite] = useState<"quick" | "comprehensive">("quick");
   const [seed, setSeed] = useState("2027");
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState("");
+  const selection = lookup?.requestedId === jobId ? lookup : null;
+  const job = selection?.job;
+  const selectedId = job?.id;
+  const selectedStatus = job?.status;
   useEffect(() => {
-    let active = true;
-    fetch("/api/arena/jobs/latest", { cache: "no-store" })
-      .then(async (response) => {
-        if (response.status === 404) return null;
-        if (!response.ok) throw Error("Could not load the latest Arena report");
-        return (await response.json()) as ArenaJob;
-      })
-      .then((latest) => {
-        if (active && latest) setJob(latest);
-      })
-      .catch((reason) => {
-        if (active) setError(String(reason));
-      });
-    return () => {
-      active = false;
-    };
+    const controller = new AbortController();
+    read<ArenaCatalog>("arena/families", controller.signal).then(setCatalog)
+      .catch((reason) => { if (!controller.signal.aborted) setCatalogError(String(reason)); });
+    return () => controller.abort();
   }, []);
   useEffect(() => {
-    if (!job || !["queued", "running"].includes(job.status)) return;
-    let active = true;
+    const controller = new AbortController();
+    const id = jobId ? encodeURIComponent(jobId) : "latest";
+    fetch("/api/arena/jobs/" + id, { cache: "no-store", signal: controller.signal })
+      .then(async (response) => {
+        if (response.status === 404 && !jobId) return null;
+        if (response.status === 404) throw Error("This Crucible run is unavailable.");
+        if (!response.ok) throw Error("Could not load the Crucible run.");
+        return (await response.json()) as ArenaJob;
+      })
+      .then((saved) => {
+        if (controller.signal.aborted) return;
+        setLookup({ requestedId: jobId, job: saved });
+        setPage(0);
+        setExpanded("");
+        if (saved) setCatalogOpen(false);
+      })
+      .catch((reason) => {
+        if (!controller.signal.aborted) setLookup({ requestedId: jobId, job: null, error: String(reason) });
+      });
+    return () => controller.abort();
+  }, [jobId]);
+  useEffect(() => {
+    const controller = new AbortController();
+    read<ArenaJobSummary[]>("arena/jobs", controller.signal).then((saved) => {
+      if (controller.signal.aborted) return;
+      setSavedJobs(saved);
+      setHistoryError("");
+    }).catch((reason) => { if (!controller.signal.aborted) setHistoryError(String(reason)); });
+    return () => controller.abort();
+  }, [selectedId, selectedStatus]);
+  useEffect(() => {
+    if (!selectedId || !arenaJobActive(selectedStatus)) return;
+    const controller = new AbortController();
+    let timer: number | undefined;
     const poll = async () => {
       try {
-        const response = await fetch("/api/arena/jobs/" + job.id, { cache: "no-store" });
-        if (!response.ok) throw Error("Could not update Arena progress");
-        const next = (await response.json()) as ArenaJob;
-        if (active) setJob(next);
+        const next = await read<ArenaJob>("arena/jobs/" + encodeURIComponent(selectedId), controller.signal);
+        if (controller.signal.aborted) return;
+        setLookup((current) => current?.requestedId === jobId && current?.job?.id === selectedId &&
+          arenaJobActive(current.job.status) ? { requestedId: jobId, job: next } : current);
+        setError("");
+        if (!arenaJobActive(next.status)) return;
       } catch (reason) {
-        if (active) setError(String(reason));
+        if (controller.signal.aborted) return;
+        setError(String(reason));
       }
+      timer = window.setTimeout(poll, 900);
     };
-    const timer = window.setInterval(() => void poll(), 900);
     void poll();
     return () => {
-      active = false;
-      window.clearInterval(timer);
+      controller.abort();
+      window.clearTimeout(timer);
     };
-  }, [job?.id, job?.status]);
-  async function start(nextSuite = suite, replay?: string) {
+  }, [jobId, selectedId, selectedStatus]);
+  async function startJob(path: string, body?: object) {
     setWorking(true);
     setError("");
     try {
-      const response = replay
-        ? await fetch("/api/arena/jobs/" + job?.id + "/replay", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ scenario_id: replay }),
-          })
-        : await fetch("/api/arena/jobs", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ suite: nextSuite, seed: Number(seed) }),
-          });
+      const response = await fetch("/api/arena/jobs" + path, {
+        method: "POST",
+        ...(body && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+      });
       const data = (await response.json()) as ArenaJob & { detail?: unknown };
       if (!response.ok)
-        throw Error(typeof data.detail === "string" ? data.detail : "Could not start Arena suite");
-      setJob(data);
+        throw Error(typeof data.detail === "string" ? data.detail : "Could not start the Crucible run.");
+      setLookup({ requestedId: data.id, job: data });
+      setCatalogOpen(false);
       setExpanded("");
+      setPage(0);
+      onSelectJob(data.id);
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -508,9 +566,10 @@ function ArenaPanel() {
   async function cancel() {
     if (!job) return;
     try {
-      const response = await fetch("/api/arena/jobs/" + job.id + "/cancel", { method: "POST" });
+      const response = await fetch("/api/arena/jobs/" + encodeURIComponent(job.id) + "/cancel", { method: "POST" });
       if (!response.ok) throw Error("Could not cancel Arena suite");
-      setJob((await response.json()) as ArenaJob);
+      const next = (await response.json()) as ArenaJob;
+      setLookup((current) => current?.job?.id === job.id && arenaJobActive(current.job.status) ? { ...current, job: next } : current);
     } catch (reason) {
       setError(String(reason));
     }
@@ -518,7 +577,7 @@ function ArenaPanel() {
   async function download(format: "json" | "csv") {
     if (!job) return;
     try {
-      const response = await fetch("/api/arena/jobs/" + job.id + "/export?format=" + format);
+      const response = await fetch("/api/arena/jobs/" + encodeURIComponent(job.id) + "/export?format=" + format);
       if (!response.ok) throw Error("Could not export Arena report");
       const url = URL.createObjectURL(await response.blob());
       const anchor = document.createElement("a");
@@ -538,44 +597,109 @@ function ArenaPanel() {
     fixed_rule: "Fixed rule",
     criticality_aware: "Criticality-aware",
     o3_deterministic: "O3 deterministic",
-    o3_foresight_joint: "O3 Foresight joint",
+    o3_foresight_joint: "Horizon joint planner",
   };
+  const activeJob = arenaJobActive(job?.status);
+  const availableJobs = job && !savedJobs.some(({ id }) => id === job.id) ? [job, ...savedJobs] : savedJobs;
+  const replay = (scenarioId: string) => {
+    if (job) void startJob("/" + encodeURIComponent(job.id) + "/replay", { scenario_id: scenarioId });
+  };
+  const defaultCount = suite === "quick" ? catalog?.quick_default_count : catalog?.comprehensive_default_count;
+  const invalidCount = count !== "" && (!Number.isInteger(Number(count)) || Number(count) < 1 || Number(count) > (catalog?.maximum_count ?? 1000));
+  const validSeed = seed !== "" && Number.isInteger(Number(seed)) && Number(seed) >= 0 && Number(seed) <= 2147483647;
+  const cases = failedOnly ? issues : report?.cases ?? [];
   return (
-    <section className="lv-card arena-panel" aria-label="O3 Arena">
+    <div className="lv crucible">
+    <section className="lv-card arena-panel" aria-label="Crucible synthetic evaluation">
       <div className="lv-heading">
         <div>
-          <h2>O3 Arena · defensive evaluation</h2>
-          <p>Seeded synthetic cases compare the existing detector and response policies against the temporal simulator.</p>
+          <h2>Run configuration</h2>
+          <p>Compare defensive policies against the same seeded synthetic cases in an isolated test database.</p>
         </div>
-        {job && <span className="lv-pill">{job.status}</span>}
+        {job && <span className="lv-pill">{job.status === "interrupted" ? "Interrupted" : job.status}</span>}
+      </div>
+      <div className="cr-history">
+        <label className="soc-filter">Saved run
+          <select value={jobId ?? ""} onChange={(event) => {
+            setError("");
+            onSelectJob(event.target.value);
+          }} disabled={working}>
+            <option value="">Latest run</option>
+            {availableJobs.map((saved) => <option key={saved.id} value={saved.id}>
+              {saved.id} · {arenaJobLabel(saved.status)} · seed {saved.seed}
+            </option>)}
+            {jobId && !availableJobs.some(({ id }) => id === jobId) && <option value={jobId}>{jobId}</option>}
+          </select>
+        </label>
+        {historyError && <p className="foresight-error" role="alert">{historyError}</p>}
+        {job && <dl className="cr-run-details">
+          <div><dt>Run ID</dt><dd><a className="link" href={"#crucible?" + new URLSearchParams({ job: job.id })}>{job.id}</a></dd></div>
+          <div><dt>Saved settings</dt><dd>{title(job.suite)} · seed {job.seed} · {job.count} cases</dd></div>
+          {job.retry_of && <div><dt>Retry of</dt><dd>
+            <a className="link" href={"#crucible?" + new URLSearchParams({ job: job.retry_of })}>{job.retry_of}</a>
+          </dd></div>}
+          <div className="cr-run-families"><dt>Scenario families</dt><dd>{job.families.map(title).join(", ") || "Unavailable"}</dd></div>
+        </dl>}
       </div>
       <div className="arena-controls">
         <label>
           Suite
           <select value={suite} onChange={(event) => setSuite(event.target.value as "quick" | "comprehensive")}>
-            <option value="quick">Quick · 12 seeded cases</option>
-            <option value="comprehensive">Comprehensive · 120 seeded cases</option>
+            <option value="quick">Quick suite</option>
+            <option value="comprehensive">Comprehensive suite</option>
           </select>
         </label>
         <label>
           Seed
           <input type="number" min="0" max="2147483647" value={seed} onChange={(event) => setSeed(event.target.value)} />
         </label>
-        <button className="primary" disabled={working || !Number.isInteger(Number(seed)) || Number(seed) < 0} onClick={() => void start()}>
-          {working ? "Starting…" : "Run Arena suite"}
+        <label>
+          Case count
+          <input type="number" min={1} max={catalog?.maximum_count ?? 1000} value={count} placeholder={defaultCount?.toString()} onChange={(e) => setCount(e.target.value)} />
+        </label>
+        <button className="primary" disabled={!selection || activeJob || working || !validSeed || invalidCount} onClick={() => void startJob("", {
+          suite, seed: Number(seed),
+          ...(count !== "" && { count: Number(count) }),
+          ...(families.length > 0 && { families }),
+        })}>
+          {working ? "Starting…" : "Run suite"}
         </button>
-        {job && ["queued", "running"].includes(job.status) && <button onClick={() => void cancel()}>Cancel run</button>}
+        {activeJob && <button onClick={() => void cancel()}>Cancel run</button>}
       </div>
-      {job && ["queued", "running"].includes(job.status) && (
+      <details className="cr-family" open={catalogOpen} onToggle={(event) => setCatalogOpen(event.currentTarget.open)}>
+        <summary>Scenario catalog {catalog ? `(${catalog.families.length})` : ""}{families.length > 0 ? ` · ${families.length} selected` : ""}</summary>
+        <p>Leave the selection empty to use the suite defaults.</p>
+        {catalogError && <p role="alert">{catalogError}</p>}
+        {!catalog && !catalogError && <p role="status">Loading the scenario catalog…</p>}
+        <div className="cr-family-list">
+          {catalog?.families.map((family) => <label key={family.id}>
+            <input type="checkbox" checked={families.includes(family.id)} onChange={(e) => {
+              const checked = e.target.checked;
+              setFamilies((old) => checked ? [...old, family.id] : old.filter((id) => id !== family.id));
+            }} />
+            <span><strong>{title(family.id)}</strong><small>{family.description}</small></span>
+          </label>)}
+        </div>
+      </details>
+      {job && (activeJob || job.status === "interrupted") && (
         <div className="arena-progress" role="status">
-          <progress value={job.progress} max={job.total || 1} />
-          <span>{job.progress} / {job.total} · {job.current_family ?? "Starting"}</span>
+          <progress aria-label="Completed cases" value={job.progress} max={job.total || 1} />
+          <span>{job.progress} / {job.total} · {job.current_family ?? (activeJob ? "Starting" : "Interrupted")}</span>
         </div>
       )}
+      {job?.status === "interrupted" && <div className="cr-interrupted">
+        <p>The server restarted before this attempt finished. Retry with its saved settings to create a new run.</p>
+        <button disabled={working} onClick={() => void startJob("/" + encodeURIComponent(job.id) + "/retry")}>
+          Retry interrupted run
+        </button>
+      </div>}
       {error && <p className="foresight-error" role="alert">{error}</p>}
+      {selection?.error && <p className="foresight-error" role="alert">{selection.error}</p>}
       {job?.status === "failed" && <p className="foresight-error">{job.error}</p>}
+      {!job && !error && !selection?.error && <p className="cr-empty" role="status">{selection ? "No saved Crucible runs. Run a suite to see measured outcomes." : "Loading the Crucible run…"}</p>}
       {report && (
         <>
+          <h2 className="cr-result-heading">Run results</h2>
           <div className="arena-report-head">
             <span>{report.completed_scenarios} / {report.requested_scenarios} cases · seed {report.seed}</span>
             <span>{report.failure_count} reported failures · model warm-up {report.runtime_model_warmup_ms.toFixed(0)} ms</span>
@@ -584,13 +708,15 @@ function ArenaPanel() {
               <button onClick={() => void download("csv")}>Export CSV</button>
             </div>
           </div>
-          <div className="lv-scroll">
+          <h3>Policy comparison</h3>
+          <div className="lv-scroll" role="region" aria-label="Policy results" tabIndex={0}>
             <table className="arena-table">
               <thead>
                 <tr>
                   <th>Response method</th>
                   <th>Threat containment</th>
                   <th>Detection recall</th>
+                  <th>False-positive cases</th>
                   <th>Service availability</th>
                   <th>Floor breach replicates</th>
                   <th>Reviews</th>
@@ -602,13 +728,14 @@ function ArenaPanel() {
                 {Object.entries(report.response_comparison).map(([method, values]) => (
                   <tr key={method}>
                     <th scope="row">{names[method] ?? title(method)}</th>
-                    <td>{pct(values.threat_containment_rate)}</td>
-                    <td>{pct(values.case_detection_recall)}</td>
-                    <td>{pct(values.mean_weighted_availability_60s)}</td>
+                    <td>{values.threat_cases ? pct(values.threat_containment_rate) : "No threat cases"}</td>
+                    <td>{values.threat_cases ? pct(values.case_detection_recall) : "No threat cases"}</td>
+                    <td>{values.false_positive_cases}</td>
+                    <td>{values.cases ? pct(values.mean_weighted_availability_60s) : "—"}</td>
                     <td>{values.service_floor_violation_replicates}</td>
                     <td>{values.human_review_cases}</td>
                     <td>{values.rollback_success_rate == null ? "—" : pct(values.rollback_success_rate)}</td>
-                    <td>{values.mean_response_latency_ms.toFixed(2)}</td>
+                    <td>{values.cases ? values.mean_response_latency_ms.toFixed(2) : "—"}</td>
                   </tr>
                 ))}
               </tbody>
@@ -616,37 +743,56 @@ function ArenaPanel() {
           </div>
           <div className="arena-summary-note">
             <span>Seed manifest · {report.manifest_sha256.slice(0, 20)}…</span>
-            <span>Isolated simulator · production detector unchanged</span>
+            <span>{title(report.suite)} suite · {job?.id}</span>
           </div>
           <details className="arena-failures">
-            <summary>Review and replay scenarios ({issues.length + report.runner_failures.length})</summary>
+            <summary>Scenario outcomes and replay · {issues.length + report.runner_failures.length} cases with failures</summary>
+            <label className="cr-filter"><input type="checkbox" checked={failedOnly} onChange={(e) => { setFailedOnly(e.target.checked); setPage(0); }} /> Show failed scenarios only</label>
             {report.runner_failures.map((failure) => (
               <div className="arena-case" key={failure.scenario_id}>
                 <strong>{failure.scenario_id} · {title(failure.family)}</strong>
                 <span>{failure.error}</span>
+                <button disabled={working || activeJob} onClick={() => replay(failure.scenario_id)}>Replay exact seed</button>
               </div>
             ))}
-            {issues.map((scenario) => {
+            {cases.slice(page * 20, (page + 1) * 20).map((scenario) => {
               const categories = [...new Set(Object.values(scenario.strategies).flatMap((strategy) => strategy.failures))];
               return (
                 <article className="arena-case" key={scenario.scenario_id}>
                   <div className="arena-case-head">
-                    <button onClick={() => setExpanded(expanded === scenario.scenario_id ? "" : scenario.scenario_id)}>
+                    <button aria-expanded={expanded === scenario.scenario_id} onClick={() => setExpanded(expanded === scenario.scenario_id ? "" : scenario.scenario_id)}>
                       {scenario.scenario_id} · {title(scenario.family)}
                     </button>
-                    <button disabled={working || !job} onClick={() => void start("quick", scenario.scenario_id)}>Replay exact seed</button>
+                    <button disabled={working || activeJob} onClick={() => replay(scenario.scenario_id)}>Replay exact seed</button>
                   </div>
-                  <small>{categories.map(title).join(" · ")} · seed {scenario.seed}</small>
+                  <div className="cr-case-outcome"><span><small>Expected</small>{scenario.expected}</span><span><small>Observed</small>{scenario.detected_incidents} detected incidents · {scenario.detection.filter((row) => row.flagged).length}/{scenario.detection.length} windows flagged</span></div>
+                  <small>{categories.length ? categories.map(title).join(" · ") : "No recorded policy failures"} · seed {scenario.seed}</small>
                   {expanded === scenario.scenario_id && (
-                    <pre>{JSON.stringify({ detection: scenario.detection, strategies: scenario.strategies, scenario_sha256: scenario.scenario_sha256 }, null, 2)}</pre>
+                    <div className="lv-scroll" role="region" aria-label="Observed outcomes by policy" tabIndex={0}><table>
+                      <thead><tr><th>Policy</th><th>Proposed controls</th><th>Verification</th><th>Rollback</th><th>Review</th></tr></thead>
+                      <tbody>{Object.entries(scenario.strategies).map(([key, strategy]) => <tr key={key}>
+                        <th scope="row">{names[key] ?? title(key)}</th>
+                        <td>{Object.entries(strategy.proposed_actions).map(([device, action]) => `${device} · ${title(action)}`).join(", ") || "None"}</td>
+                        <td>{strategy.verification.passed ? "Passed" : "Failed"}</td>
+                        <td>{strategy.verification.rollback_performed ? (strategy.verification.rollback_restored_baseline ? "Restored" : "Unconfirmed") : "None"}</td>
+                        <td>{strategy.human_review_required ? "Required" : "None"}</td>
+                      </tr>)}</tbody>
+                    </table><small>Scenario SHA-256 · {scenario.scenario_sha256}</small></div>
                   )}
                 </article>
               );
             })}
+            {cases.length > 20 && <div className="arena-controls">
+              <button disabled={!page} onClick={() => setPage(page - 1)}>Previous</button>
+              <span>Page {page + 1} of {Math.ceil(cases.length / 20)}</span>
+              <button disabled={(page + 1) * 20 >= cases.length} onClick={() => setPage(page + 1)}>Next</button>
+            </div>}
+            {cases.length === 0 && !report.runner_failures.length && <p>No scenarios match this filter.</p>}
           </details>
         </>
       )}
     </section>
+    </div>
   );
 }
 
@@ -893,7 +1039,6 @@ export function SimulationLab({
           </div>
         </section>
       </div>
-      <ArenaPanel />
       <div className="lv-lab-detail">
         <section className="lv-card">
           <h2>Campus conditions</h2>

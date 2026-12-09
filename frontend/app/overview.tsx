@@ -8,32 +8,32 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Graph, Incident, Snap, pct, title } from "./types";
-import { NetworkOverview } from "./topology";
+import { Graph, Snap, pct, title } from "./types";
+import { NetworkOverview } from "./network-overview";
 import { RecentIncidents } from "./incident-views";
 
 export function Overview({
   snap,
   graph,
-  incident,
   open,
   showQueue,
   showGraph,
+  analystMode,
 }: {
   snap: Snap;
   graph: Graph | null;
-  incident?: Incident;
   open: (id: string) => void;
   showQueue: () => void;
   showGraph: () => void;
+  analystMode: boolean;
 }) {
   const available = snap.devices.filter(
     (d) => d.condition > 0 && !d.policies.includes("isolate"),
   ).length;
   const active = snap.incidents.filter(
-    (i) => i.state === "human_review" || i.lease_active,
+    (i) => i.case ? i.case.status !== "resolved" : i.state === "human_review" || i.lease_active,
   );
-  const reviews = active.filter((i) => i.state === "human_review").length;
+  const reviews = active.filter((i) => i.case ? i.case.status === "escalated" : i.state === "human_review").length;
   const health = Object.values(snap.services);
   const mean = health.length
     ? health.reduce((a, b) => a + b, 0) / health.length
@@ -41,21 +41,21 @@ export function Overview({
   const cards = [
     {
       name: "Open incidents",
-      value: String(active.length).padStart(2, "0"),
-      detail: reviews + " awaiting review",
+      value: active.length,
+      detail: reviews + (analystMode ? " escalated to lead" : " awaiting review"),
       icon: TriangleAlert,
       tone: active.length ? "incident" : "devices",
     },
     {
-      name: "Devices online",
+      name: "Devices available",
       value: available + " / " + snap.devices.length,
-      detail: "Simulated devices",
+      detail: "Simulated capacity",
       icon: Monitor,
       tone: "devices",
     },
     {
-      name: "Service health",
-      value: pct(mean),
+      name: "Mean service health",
+      value: health.length ? pct(mean) : "Unavailable",
       detail: health.length + " services",
       icon: Activity,
       tone: "health",
@@ -77,67 +77,8 @@ export function Overview({
           </section>
         ))}
       </div>
-      {graph ? (
-        <NetworkOverview
-          graph={graph}
-          snap={snap}
-          incident={incident}
-          onOpen={showGraph}
-        />
-      ) : (
-        <section className="panel">
-          <p>Loading the campus network…</p>
-        </section>
-      )}
-      <RecentIncidents snap={snap} open={open} showAll={showQueue} />
-      <div className="split secondary-overview">
-        <section className="panel">
-          <div className="panelhead">
-            <h2>
-              <Radio />
-              Telemetry stream
-            </h2>
-            <span className="subtle">5-second windows</span>
-          </div>
-          {snap.telemetry.length ? (
-            <div className="chart">
-              <ResponsiveContainer width="100%" height={170}>
-                <AreaChart
-                  data={[...snap.telemetry].reverse()}
-                  margin={{ left: -20, right: 8, top: 5, bottom: 0 }}
-                >
-                  <CartesianGrid
-                    stroke="#e5ebf2"
-                    strokeDasharray="3 4"
-                    vertical={false}
-                  />
-                  <XAxis
-                    dataKey="tick"
-                    minTickGap={34}
-                    tickLine={false}
-                    axisLine={false}
-                  />
-                  <YAxis tickLine={false} axisLine={false} />
-                  <Tooltip labelFormatter={(v) => "Window " + v} />
-                  <Area
-                    type="linear"
-                    name="Packets / s"
-                    dataKey="packets_s"
-                    stroke="#2275ce"
-                    fill="#e5f1ff"
-                    strokeWidth={2}
-                    isAnimationActive={false}
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
-          ) : (
-            <p className="empty">
-              Start the stream or inject a scenario to see live telemetry.
-            </p>
-          )}
-          <small>Ingress packets per second across sampled devices</small>
-        </section>
+      <div className="overview-pair">
+        <RecentIncidents snap={snap} open={open} showAll={showQueue} />
         <section className="panel">
           <div className="panelhead">
             <h2>
@@ -161,6 +102,65 @@ export function Overview({
           </ul>
         </section>
       </div>
+      {graph ? (
+        <NetworkOverview
+          graph={graph}
+          snap={snap}
+          onOpen={showGraph}
+        />
+      ) : (
+        <section className="panel">
+          <p>Loading the campus network…</p>
+        </section>
+      )}
+      <section className="panel">
+        <div className="panelhead">
+          <h2>
+            <Radio />
+            Telemetry stream
+          </h2>
+          <span className="subtle">5-second windows</span>
+        </div>
+        {snap.telemetry.length ? (
+          <div className="chart">
+            <ResponsiveContainer width="100%" height={170}>
+              <AreaChart
+                data={[...snap.telemetry].reverse()}
+                margin={{ left: -20, right: 8, top: 5, bottom: 0 }}
+              >
+                <CartesianGrid
+                  stroke="var(--line)"
+                  strokeDasharray="3 4"
+                  vertical={false}
+                />
+                <XAxis
+                  dataKey="tick"
+                  tick={{ fill: "var(--muted)" }}
+                  minTickGap={34}
+                  tickLine={false}
+                  axisLine={false}
+                />
+                <YAxis tick={{ fill: "var(--muted)" }} tickLine={false} axisLine={false} />
+                <Tooltip labelFormatter={(v) => "Window " + v} contentStyle={{ background: "var(--surface)", color: "var(--text)", borderColor: "var(--line)" }} />
+                <Area
+                  type="linear"
+                  name="Packets / s"
+                  dataKey="packets_s"
+                  stroke="var(--accent)"
+                  fill="var(--accent-soft)"
+                  strokeWidth={2}
+                  isAnimationActive={false}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        ) : (
+          <p className="empty">
+            Start the stream or inject a scenario to see live telemetry.
+          </p>
+        )}
+        <small>Ingress packets per second across sampled devices</small>
+      </section>
     </div>
   );
 }

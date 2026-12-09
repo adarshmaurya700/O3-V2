@@ -110,40 +110,110 @@ async function run() {
       name: "Network overview",
       exact: true,
     });
-    await preview
-      .getByRole("button", { name: "Dependencies", exact: true })
-      .click();
-    await preview
-      .getByRole("combobox", { name: "Selected asset" })
-      .selectOption("sensor");
-    await preview
-      .getByRole("button", { name: "Medical monitoring", exact: true })
-      .waitFor();
+    await preview.getByText("2 modeled gateway paths", { exact: true }).waitFor();
+    assert.equal(await preview.getByRole("group", { name: "Map controls" }).count(), 0);
+    await preview.getByRole("button", { name: "Open Network Explorer" }).click();
+    await page.getByRole("region", { name: "Network Explorer" }).waitFor();
     await go("Simulation lab");
     await click("Create fresh run");
     await status("Command recorded");
     await click("Inject scenario");
     await status("contained");
     await page.getByRole("heading", { name: "Execution timeline" }).waitFor();
-    await go("Investigation");
+    await go("Incidents");
+    await click("Open investigation");
+    await page.waitForURL(/#investigation\?incident=O3-\w+&run=\d+$/);
+    await click("Timeline");
     await page.getByText("probe readback", { exact: true }).waitFor();
-    await go("Response safety");
+    const investigationUrl = page.url();
+    await page.reload();
+    assert.equal(page.url(), investigationUrl, "Reload must retain the selected incident URL.");
+    await page.getByRole("heading", { name: "Incident timeline" }).waitFor();
+    await go("Horizon");
     await page.getByRole("cell", { name: "isolate", exact: true }).waitFor();
     await page.getByText(/of 1,000 service beacons delivered/).waitFor();
+    const forecastResponse = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === "/api/foresight/plan" && response.request().method() === "POST",
+    );
     await click("Calculate joint forecast");
+    const forecast = await forecastResponse;
+    assert.equal(forecast.status(), 200);
     await page.locator(".foresight-summary").waitFor({ timeout: 120000 });
     assert.match(await page.locator(".foresight-summary").innerText(), /o3-foresight-rf-1\.0/);
-    await go("Network topology");
-    await page.locator(".react-flow__node").first().waitFor();
-    assert.equal(await page.locator(".react-flow__node").count(), 17);
-    const graphSearch = page.getByRole("textbox", { name: "Search topology" });
+    if ((await forecast.json()).selected) {
+      await page.getByRole("heading", { name: "Predicted service health", exact: true }).waitFor();
+    } else {
+      await page.getByRole("heading", { name: "No feasible response", exact: true }).waitFor();
+      assert.equal(await page.getByRole("button", { name: "Apply simulated plan" }).count(), 0);
+    }
+    await go("Assets & Topology");
+    const explorer = page.getByRole("region", { name: "Network Explorer" });
+    const map = explorer.getByRole("region", { name: "Network map" });
+    const assetDetails = explorer.getByRole("region", { name: "Selected asset" });
+    const campus = await (await page.request.get("/api/topology")).json();
+    await map.getByRole("button", { name: /^East gateway,/ }).waitFor();
+    await map.getByRole("button", { name: /^West gateway,/ }).waitFor();
+    const campusLinks = campus.edges.filter((edge) => edge.target === "backbone");
+    assert.equal(campusLinks.length, 2);
+    for (const edge of campusLinks) {
+      assert.equal(edge.redundant, true);
+      await map.locator('[data-id="' + edge.source + '-' + edge.target + '"].nx-edge-redundant').waitFor();
+    }
+    assert.equal(await map.locator(".react-flow__edge").count(), campusLinks.length);
+
+    await map.getByRole("button", { name: "Collapse Physical security zone" }).click();
+    await map.getByRole("button", { name: /^CCTV camera,/ }).waitFor({ state: "hidden" });
+    await map.getByRole("button", { name: "Expand Physical security zone" }).click();
+    await map.getByRole("button", { name: /^CCTV camera,/ }).waitFor();
+    await explorer.getByRole("combobox", { name: "Zone", exact: true }).selectOption("medical");
+    await map.getByRole("button", { name: /^Medical sensor,/ }).waitFor();
+    assert.equal(await map.locator(".react-flow__node-asset").count(), 1);
+    await explorer.getByRole("button", { name: "Reset filters" }).click();
+    await explorer.getByRole("button", { name: "Service Dependencies", exact: true }).click();
+    await map.getByRole("button", { name: /^Video monitoring,/ }).waitFor();
+    await map.locator(".react-flow__edge").nth(campus.edges.length - 1).waitFor();
+    assert.equal(await map.locator(".react-flow__node-asset").count(), campus.nodes.length);
+    assert.equal(await map.locator(".react-flow__edge").count(), campus.edges.length);
+    assert.ok(await map.locator(".nx-edge-upstream").count() > 0);
+    assert.ok(await map.locator(".nx-edge-downstream").count() > 0);
+    await assetDetails.getByRole("button", { name: "Relationships", exact: true }).click();
+    await assetDetails.getByRole("heading", { name: "Upstream providers" }).waitFor();
+    await assetDetails.getByRole("heading", { name: "Downstream services" }).waitFor();
+
+    const graphSearch = explorer.getByRole("searchbox", { name: "Search topology" });
     await graphSearch.fill("camera");
-    const camera = page.getByRole("button", { name: /^CCTV camera,/ });
+    const camera = map.getByRole("button", { name: /^CCTV camera,/ });
     await camera.press("Enter");
-    await page
-      .getByRole("region", { name: "Selected asset" })
-      .getByRole("heading", { name: "CCTV camera" })
-      .waitFor();
+    await assetDetails.getByRole("heading", { name: "CCTV camera" }).waitFor();
+    await graphSearch.fill("sensor");
+    await map.getByRole("button", { name: /^Medical sensor,/ }).click();
+    await assetDetails.getByRole("button", { name: "Alerts", exact: true }).click();
+    await assetDetails.getByText(/Hybrid score/).waitFor();
+    await assetDetails.getByRole("button", { name: "Telemetry", exact: true }).click();
+    await assetDetails.locator(".nx-record summary").first().click();
+    await assetDetails.getByText("Simulated event time", { exact: true }).waitFor();
+    await assetDetails.getByText("Actual receipt time", { exact: true }).waitFor();
+    await assetDetails.getByRole("button", { name: "Incidents", exact: true }).click();
+    await assetDetails.getByRole("heading", { name: "Related incidents", exact: true }).waitFor();
+    const controls = map.getByRole("group", { name: "Map controls" });
+    const zoom = await controls.locator("output").innerText();
+    await controls.getByRole("button", { name: "Zoom in" }).click();
+    await page.waitForFunction((before) => document.querySelector(".nx-map-controls output")?.textContent !== before, zoom);
+    const canvas = map.locator(".nx-canvas");
+    await canvas.scrollIntoViewIfNeeded();
+    const bounds = await canvas.boundingBox();
+    const viewport = map.locator(".react-flow__viewport");
+    const transform = await viewport.evaluate((element) => element.style.transform);
+    await page.mouse.move(bounds.x + 20, bounds.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + 76, bounds.y + 49, { steps: 4 });
+    await page.mouse.up();
+    assert.notEqual(await viewport.evaluate((element) => element.style.transform), transform, "Dragging blank canvas must pan the graph.");
+    await controls.getByRole("button", { name: "Fit to view" }).click();
+    await controls.getByRole("button", { name: "Fullscreen", exact: true }).click();
+    await controls.getByRole("button", { name: "Exit fullscreen" }).click();
+    await explorer.getByRole("button", { name: "Response Impact", exact: true }).click();
+    await explorer.getByText("No Horizon forecast for this run.", { exact: true }).waitFor();
     await go("Playbooks");
     await click("Roll back");
     await status("rolled back");
@@ -153,11 +223,31 @@ async function run() {
     await click("Inject scenario");
     await status("human review");
     await go("Incidents");
-    await select("State", "human_review");
+    await select("Response state", "human_review");
+    await page.getByRole("button", { name: "Open investigation", exact: true }).waitFor();
     assert.equal(await page.locator("tbody tr").count(), 1);
     await click("Open investigation");
     await page.getByRole("heading", { name: "Incident timeline" }).waitFor();
-    await go("ML analytics");
+    await go("Alerts");
+    const summaries = page.getByRole("table").first();
+    const alertButton = summaries.getByRole("button").first();
+    await alertButton.click();
+    const drawer = page.getByRole("dialog");
+    await drawer.getByRole("heading", { name: "Model and rules scores" }).waitFor();
+    await drawer.getByText("Telemetry receipt time", { exact: true }).waitFor();
+    await drawer.getByRole("button", { name: "Stored telemetry" }).click();
+    await drawer.getByRole("heading", { name: /Synthetic observation/ }).waitFor();
+    await page.keyboard.press("Escape");
+    await drawer.waitFor({ state: "hidden" });
+    assert.ok(await alertButton.evaluate((el) => document.activeElement === el), "Closing the drawer must restore focus.");
+
+    await go("Log Explorer");
+    await page.getByRole("columnheader", { name: "Simulated event time" }).waitFor();
+    await page.getByRole("columnheader", { name: "Telemetry receipt time" }).waitFor();
+    await go("Audit History");
+    await page.getByRole("columnheader", { name: "Recorded action time" }).waitFor();
+
+    await go("ML Analytics");
     await page
       .getByRole("cell", { name: "dependency aware", exact: true })
       .waitFor();
@@ -199,8 +289,8 @@ async function run() {
     await click("Recover");
     await status("recovered");
 
-    await go("Simulation lab");
-    await click("Run Arena suite");
+    await go("Crucible");
+    await click("Run suite");
     await page.waitForFunction(
       () => document.querySelector(".arena-panel .lv-pill")?.textContent === "complete",
       null,
@@ -215,6 +305,11 @@ async function run() {
       ["gateway", "standby"],
     );
     assert.ok(arenaJob.result.failure_count > 0, "The Arena report should retain measured failures.");
+    for (const format of ["JSON", "CSV"]) {
+      const [download] = await Promise.all([page.waitForEvent("download"), click("Export " + format)]);
+      assert.match(download.suggestedFilename(), new RegExp("\\." + format.toLowerCase() + "$"));
+      assert.equal(await download.failure(), null, format + " export should complete.");
+    }
     const failedScenario = arenaJob.result.cases.find((scenario) =>
       Object.values(scenario.strategies).some((strategy) => strategy.failures.length > 0),
     );
@@ -246,6 +341,25 @@ async function run() {
     assert.ok(replayJob.result?.cases?.length === 1, "Replay job did not retain its single scenario: " + JSON.stringify({ id: replayJob.id, status: replayJob.status, suite: replayJob.suite, error: replayJob.error }));
     assert.equal(replayJob.result.cases[0].scenario_sha256, failedScenario.scenario_sha256);
 
+    const completedRunUrl = new URL("/#crucible?job=" + arenaJob.id, origin).href;
+    await page.getByRole("combobox", { name: "Saved run", exact: true }).selectOption(arenaJob.id);
+    await page.waitForURL(completedRunUrl);
+    await page.reload();
+    assert.equal(page.url(), completedRunUrl);
+    await page.locator(".arena-summary-note").getByText("quick suite · " + arenaJob.id, { exact: true }).waitFor();
+    const [reopenedExport] = await Promise.all([page.waitForEvent("download"), click("Export JSON")]);
+    assert.equal(reopenedExport.suggestedFilename(), "o3-arena-" + arenaJob.id + ".json");
+    assert.equal(await reopenedExport.failure(), null);
+
+    await click("Use dark theme");
+    assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
+    await page.reload();
+    await page.locator('html[data-theme="dark"]').waitFor();
+    await click("Use light theme");
+    await click("Collapse sidebar");
+    await page.locator(".enterprise-shell.is-collapsed").waitFor();
+    await click("Expand sidebar");
+
     await page.setViewportSize({ width: 390, height: 844 });
     await go("Overview");
     await page
@@ -264,9 +378,22 @@ async function run() {
       ),
       "The overview must fit within the mobile viewport.",
     );
-    await go("Response safety");
+    await go("Assets & Topology");
+    await map.locator(".nx-edge-redundant").nth(1).waitFor();
+    await page.waitForFunction(() => {
+      const mapBounds = document.querySelector(".nx-canvas .react-flow")?.getBoundingClientRect();
+      const gateway = document.querySelector('[data-testid="rf__node-gateway"]')?.getBoundingClientRect();
+      return mapBounds && mapBounds.height > 300 && gateway &&
+        gateway.left >= mapBounds.left && gateway.right <= mapBounds.right &&
+        gateway.top >= mapBounds.top && gateway.bottom <= mapBounds.bottom;
+    });
+    await explorer.getByRole("button", { name: "Asset details", exact: true }).click();
+    assert.equal(await assetDetails.evaluate((element) => document.activeElement === element), true);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2),
+      "The network workspace must fit within the mobile viewport.");
+    await go("Horizon");
     await page
-      .getByRole("heading", { name: "Response engine", exact: true })
+      .getByRole("heading", { name: "Horizon", exact: true })
       .waitFor();
     assert.ok(
       await page.evaluate(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from collections import deque
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -10,7 +11,7 @@ import argparse
 import hashlib
 import io
 import json
-from local_runtime import runtime_path
+import logging
 from pathlib import Path
 import random
 import tempfile
@@ -25,7 +26,7 @@ from sklearn.metrics import confusion_matrix
 
 from campus import ACTIONS, RISK_LIMIT, compare, downstream, health, signature, service_safety_delta
 from detection import best_threshold, detector, rules
-from operations import Store
+from operations import Store, pack
 from telemetry import (
     BENIGN,
     EPOCH,
@@ -44,6 +45,32 @@ ARENA_VERSION = "o3-arena-1.0"
 MAX_SCENARIOS = 1000
 DEFAULT_QUICK_COUNT = 12
 DEFAULT_COMPREHENSIVE_COUNT = 120
+ARENA_JOB_SCHEMA = """
+CREATE TABLE IF NOT EXISTS arena_jobs(
+    seq INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    suite TEXT NOT NULL,
+    seed INTEGER NOT NULL,
+    count INTEGER NOT NULL,
+    families TEXT NOT NULL,
+    scenarios TEXT NOT NULL,
+    status TEXT NOT NULL,
+    progress INTEGER NOT NULL DEFAULT 0,
+    total INTEGER NOT NULL,
+    current_family TEXT,
+    started_at TEXT NOT NULL,
+    completed_at TEXT,
+    replayed_from TEXT,
+    retry_of TEXT REFERENCES arena_jobs(id),
+    result TEXT,
+    error TEXT,
+    worker_id TEXT NOT NULL
+)
+"""
+ARENA_JOB_SUMMARY = """
+id,suite,seed,count,families,status,progress,total,current_family,started_at,
+completed_at,replayed_from,retry_of,error
+"""
 
 
 @dataclass(frozen=True)
@@ -1208,15 +1235,45 @@ def run_suite(
 
 
 class ArenaJobs:
-    """Single-worker job coordinator with only in-memory status and local reports."""
+    """Persist Arena attempts and run their isolated evaluations on one worker."""
 
-    def __init__(self, report_dir: Path):
+    def __init__(self, report_dir: Path, *, store: Store | None = None):
         self.report_dir = report_dir
         self.report_dir.mkdir(parents=True, exist_ok=True)
+        self.store = store if store is not None else Store(report_dir / "jobs.sqlite")
         self.lock = threading.RLock()
-        self.jobs: dict[str, dict[str, Any]] = {}
         self.cancel_events: dict[str, threading.Event] = {}
-        self.worker_lock = threading.Lock()
+        self.pending: deque[str] = deque()
+        self.worker: threading.Thread | None = None
+        self.worker_id = uuid4().hex
+        self.closed = False
+        with self.store.transaction() as db:
+            db.execute(ARENA_JOB_SCHEMA)
+            db.execute(
+                """UPDATE arena_jobs SET status='interrupted', completed_at=?
+                   WHERE status IN ('queued','running')""",
+                (self.timestamp(),),
+            )
+
+    @staticmethod
+    def timestamp():
+        return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    def shutdown(self):
+        with self.lock:
+            self.closed = True
+            try:
+                with self.store.transaction() as db:
+                    db.execute(
+                        """UPDATE arena_jobs SET status='interrupted', completed_at=?
+                           WHERE worker_id=? AND status IN ('queued','running')""",
+                        (self.timestamp(), self.worker_id),
+                    )
+            finally:
+                for event in self.cancel_events.values():
+                    event.set()
+                self.pending.clear()
+                self.cancel_events.clear()
 
     def start(
         self,
@@ -1226,6 +1283,7 @@ class ArenaJobs:
         families: list[str] | None = None,
         replay_scenarios: list[Scenario] | None = None,
         replayed_from: str | None = None,
+        retry_of: str | None = None,
     ) -> dict[str, Any]:
         if suite not in ("quick", "comprehensive", "replay"):
             raise ValueError("Suite must be quick or comprehensive")
@@ -1237,125 +1295,173 @@ class ArenaJobs:
         scenario_count = count if count is not None else (
             DEFAULT_QUICK_COUNT if suite == "quick" else DEFAULT_COMPREHENSIVE_COUNT
         )
-        if not replay_scenarios:
-            generate_scenarios(scenario_count, seed, selected)
+        scenarios = replay_scenarios or generate_scenarios(scenario_count, seed, selected)
+        saved_scenarios = pack([_scenario_json(scenario) for scenario in scenarios])
         job_id = "arena-" + uuid4().hex[:12]
-        cancel_event = threading.Event()
-        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        job = {
-            "id": job_id,
-            "suite": suite,
-            "seed": int(seed),
-            "count": len(replay_scenarios) if replay_scenarios else scenario_count,
-            "families": list(selected),
-            "status": "queued",
-            "progress": 0,
-            "total": len(replay_scenarios) if replay_scenarios else scenario_count,
-            "current_family": None,
-            "started_at": now,
-            "completed_at": None,
-            "replayed_from": replayed_from,
-            "result": None,
-            "error": None,
-        }
         with self.lock:
-            self.jobs[job_id] = job
-            self.cancel_events[job_id] = cancel_event
-        threading.Thread(
-            target=self._run,
-            args=(job_id, suite, seed, scenario_count, selected, replay_scenarios, cancel_event),
-            daemon=True,
-            name=f"{job_id}-worker",
-        ).start()
+            if self.closed:
+                raise ValueError("Arena is shutting down")
+            with self.store.transaction() as db:
+                db.execute(
+                    """INSERT INTO arena_jobs(
+                           id,suite,seed,count,families,scenarios,status,total,started_at,
+                           replayed_from,retry_of,worker_id
+                       ) VALUES(?,?,?,?,?,?,'queued',?,?,?,?,?)""",
+                    (job_id, suite, int(seed), len(scenarios), pack(selected), saved_scenarios,
+                     len(scenarios), self.timestamp(), replayed_from, retry_of, self.worker_id),
+                )
+            self.cancel_events[job_id] = threading.Event()
+            self.pending.append(job_id)
+            if self.worker is None:
+                self.worker = threading.Thread(target=self._work, daemon=True, name="arena-worker")
+                try:
+                    self.worker.start()
+                except RuntimeError as error:
+                    self.pending.pop()
+                    self.cancel_events.pop(job_id)
+                    self.worker = None
+                    self._update(job_id, status="failed", completed_at=self.timestamp(), error=str(error))
         return self.snapshot(job_id)
 
-    def _run(self, job_id, suite, seed, count, families, replay_scenarios, cancel_event):
-        if not self.worker_lock.acquire(blocking=False):
+    def _work(self):
+        while True:
             with self.lock:
-                self.jobs[job_id]["status"] = "queued"
-            while not self.worker_lock.acquire(timeout=0.2):
-                if cancel_event.is_set():
-                    with self.lock:
-                        self.jobs[job_id].update(status="cancelled", completed_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
+                if not self.pending:
+                    self.worker = None
                     return
-        try:
-            with self.lock:
-                self.jobs[job_id]["status"] = "running"
-            def update(progress, total, family):
+                job_id = self.pending.popleft()
+                cancel_event = self.cancel_events[job_id]
+            try:
+                self._run(job_id, cancel_event)
+            except Exception:
+                logging.getLogger(__name__).exception("Could not persist Arena job %s", job_id)
+            finally:
                 with self.lock:
-                    job = self.jobs[job_id]
-                    job.update(progress=progress, total=total, current_family=family)
+                    self.cancel_events.pop(job_id, None)
+
+    def _update(self, job_id, *, previous_status=None, **changes):
+        assignments = ", ".join(f"{field}=?" for field in changes)
+        with self.store.transaction() as db:
+            result = db.execute(
+                f"""UPDATE arena_jobs SET {assignments}
+                    WHERE id=? AND worker_id=? AND status IN ('queued','running')
+                      AND (? IS NULL OR status=?)""",
+                (*changes.values(), job_id, self.worker_id, previous_status, previous_status),
+            )
+            return result.rowcount == 1
+
+    def _run(self, job_id, cancel_event):
+        try:
+            if cancel_event.is_set() or not self._update(job_id, previous_status="queued", status="running"):
+                return
+            job = self._saved_attempt(job_id)
+
+            def update(progress, total, family):
+                self._update(job_id, progress=progress, total=total, current_family=family)
+
             result = run_suite(
-                suite=suite,
-                seed=seed,
-                count=count,
-                families=families,
+                suite=job["suite"],
+                seed=job["seed"],
+                count=job["count"],
+                families=job["families"],
                 progress=update,
                 cancel_event=cancel_event,
-                replay_scenarios=replay_scenarios,
+                replay_scenarios=job["scenarios"],
             )
-            report_path = self.report_dir / f"{job_id}.json"
-            report_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
-            with self.lock:
-                self.jobs[job_id].update(
-                    status="cancelled" if result["cancelled"] else "complete",
-                    completed_at=result["completed_at"],
-                    result=result,
-                    report_path=str(report_path),
-                )
+            saved = self._update(
+                job_id,
+                status="cancelled" if result["cancelled"] else "complete",
+                completed_at=result["completed_at"],
+                result=pack(result),
+            )
         except Exception as error:
-            with self.lock:
-                self.jobs[job_id].update(
-                    status="failed",
-                    completed_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                    error=f"{type(error).__name__}: {error}",
-                )
+            self._update(job_id, status="failed", completed_at=self.timestamp(),
+                         error=f"{type(error).__name__}: {error}")
+            return
+        if saved:
+            self._write_report(job_id, result)
+
+    def _write_report(self, job_id, result):
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.report_dir,
+                                             suffix=".tmp", delete=False) as report:
+                temporary = Path(report.name)
+                json.dump(result, report, indent=2)
+            temporary.replace(self.report_dir / f"{job_id}.json")
+        except OSError:
+            logging.getLogger(__name__).exception("Could not save optional Arena report %s", job_id)
         finally:
-            self.worker_lock.release()
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    @staticmethod
+    def _with_families(row):
+        return dict(row) | {"families": json.loads(row["families"])}
+
+    def _saved_attempt(self, job_id):
+        with self.store.transaction(write=False) as db:
+            job = db.execute(
+                "SELECT suite,seed,count,families,scenarios,status,replayed_from FROM arena_jobs WHERE id=?",
+                (job_id,),
+            ).fetchone()
+        if job is None:
+            raise KeyError("Arena job not found")
+        return self._with_families(job) | {
+            "scenarios": [_scenario_from_json(item) for item in json.loads(job["scenarios"])],
+        }
 
     def snapshot(self, job_id: str) -> dict[str, Any]:
-        with self.lock:
-            job = self.jobs.get(job_id)
-            if not job:
-                raise KeyError("Arena job not found")
-            return {key: value for key, value in job.items() if key != "report_path"}
+        return self._detail("WHERE id=?", (job_id,), "Arena job not found")
 
     def latest(self) -> dict[str, Any]:
-        with self.lock:
-            if not self.jobs:
-                raise KeyError("No Arena jobs have been run")
-            job_id = next(reversed(self.jobs))
-        return self.snapshot(job_id)
+        return self._detail("ORDER BY seq DESC LIMIT 1", (), "No Arena jobs have been run")
+
+    def _detail(self, clause, args, missing):
+        with self.store.transaction(write=False) as db:
+            row = db.execute(f"SELECT {ARENA_JOB_SUMMARY},result FROM arena_jobs {clause}", args).fetchone()
+        if row is None:
+            raise KeyError(missing)
+        return self._with_families(row) | {"result": json.loads(row["result"]) if row["result"] else None}
+
+    def history(self, limit: int) -> list[dict[str, Any]]:
+        with self.store.transaction(write=False) as db:
+            rows = db.execute(f"SELECT {ARENA_JOB_SUMMARY} FROM arena_jobs ORDER BY seq DESC LIMIT ?", (limit,)).fetchall()
+        return [self._with_families(row) for row in rows]
 
     def cancel(self, job_id: str) -> dict[str, Any]:
         with self.lock:
-            if job_id not in self.jobs:
-                raise KeyError("Arena job not found")
-            if self.jobs[job_id]["status"] in ("complete", "failed", "cancelled"):
-                return self.snapshot(job_id)
-            self.cancel_events[job_id].set()
+            event = self.cancel_events.get(job_id)
+            if event is not None:
+                event.set()
+                self._update(job_id, previous_status="queued", status="cancelled", completed_at=self.timestamp())
         return self.snapshot(job_id)
 
+    def retry(self, job_id: str) -> dict[str, Any]:
+        job = self._saved_attempt(job_id)
+        if job["status"] != "interrupted":
+            raise ValueError("Only interrupted Arena jobs can be retried")
+        return self.start(
+            job["suite"], seed=job["seed"], count=job["count"], families=job["families"],
+            replay_scenarios=job["scenarios"], replayed_from=job["replayed_from"], retry_of=job_id,
+        )
+
     def replay(self, job_id: str, scenario_id: str) -> dict[str, Any]:
-        with self.lock:
-            job = self.jobs.get(job_id)
-            if not job or not job.get("result"):
-                raise ValueError("Arena job has no completed scenarios to replay")
-            source_case = next(
-                (case for case in job["result"]["cases"] if case["scenario_id"] == scenario_id),
-                None,
-            )
-            if source_case is None:
-                failed = next(
-                    (case for case in job["result"]["runner_failures"] if case["scenario_id"] == scenario_id),
-                    None,
-                )
-                source_data = failed.get("scenario") if failed else None
-            else:
-                source_data = source_case["scenario"]
-            if source_data is None:
-                raise KeyError("Arena scenario not found in this job")
-            scenario = _scenario_from_json(source_data)
+        try:
+            job = self.snapshot(job_id)
+        except KeyError as error:
+            raise ValueError("Arena job has no completed scenarios to replay") from error
+        report = job["result"]
+        if report is None:
+            raise ValueError("Arena job has no completed scenarios to replay")
+        source_data = next(
+            (case["scenario"] for case in report["cases"] + report["runner_failures"]
+             if case["scenario_id"] == scenario_id),
+            None,
+        )
+        if source_data is None:
+            raise KeyError("Arena scenario not found in this job")
+        scenario = _scenario_from_json(source_data)
         return self.start(
             "replay",
             seed=scenario.seed,
@@ -1404,9 +1510,6 @@ class ArenaJobs:
                     })
             return stream.getvalue(), "text/csv"
         raise ValueError("Export format must be json or csv")
-
-
-jobs = ArenaJobs(runtime_path("O3V2_ARENA_REPORTS_DIR", "arena/reports"))
 
 
 def main() -> None:

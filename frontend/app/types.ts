@@ -10,8 +10,34 @@ type Observation = {
   destinations: number;
   failures: number;
   heartbeat_errors: number;
+  connections?: number;
+  availability?: number;
 };
-export type Sample = Observation & { id: number; received_at?: string | null };
+export type Sample = Observation & {
+  id: number;
+  received_at?: string | null;
+  flagged?: boolean;
+  replayed_from?: number | null;
+};
+export type SocAlert = {
+  seq: number;
+  id: string;
+  run: number;
+  sample_id: number;
+  device: string;
+  category: string;
+  title: string;
+  severity: string;
+  reason: string;
+  detection: Incident["detection"];
+  event_time: string;
+  received_at: string | null;
+  status: "new" | "under_review" | "linked_to_incident" | "dismissed" | "closed";
+  disposition: string | null;
+  incident_id: string | null;
+  created_at: string;
+  updated_at: string;
+};
 export type AnalystActor = { username: string; role: "analyst" | "lead" };
 export type Session = { mode: "analyst" | "simulation"; actor: AnalystActor | null };
 export type Classification = "unclassified" | "threat" | "benign" | "false_positive";
@@ -51,6 +77,18 @@ export type Candidate = {
   affected: string[];
   reasons: string[];
 };
+export const horizonSeconds = ["15", "30", "60"] as const;
+export type HorizonSeconds = (typeof horizonSeconds)[number];
+export type ServiceEstimate = {
+  predicted: number;
+  lower_90: number;
+  upper_90: number;
+  service_floor: number;
+};
+export type HorizonForecast = Record<HorizonSeconds, {
+  services: Record<string, ServiceEstimate>;
+  residual_risk: { predicted: number; lower_90: number; upper_90: number; budget: number };
+}>;
 export type Incident = {
   sample: number;
   last_sample: number;
@@ -78,6 +116,7 @@ export type Incident = {
     score: number;
     threshold: number;
     votes: number;
+    scores?: Record<string, number>;
     evidence: { feature: string; value: number; baseline: number }[];
   };
   verification?: Probe;
@@ -96,15 +135,7 @@ export type Incident = {
     model_version: string;
     forecast_method: string;
     selected_action: string;
-    predicted: Record<string, {
-      services: Record<string, {
-        predicted: number;
-        lower_90: number;
-        upper_90: number;
-        service_floor: number;
-      }>;
-      residual_risk: { predicted: number; lower_90: number; upper_90: number; budget: number };
-    }>;
+    predicted?: HorizonForecast;
   };
   candidates: Candidate[];
 };

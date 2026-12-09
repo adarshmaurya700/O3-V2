@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Results, pct, title } from "./types";
 import "./analytics.css";
 
@@ -20,35 +20,8 @@ const shortNames: Record<string, string> = {
   dependency_aware: "Dependency-aware",
   fixed_rule: "Fixed rules",
 };
-const tabs = ["All results", "ML performance", "Response analytics", "Foresight + Arena"] as const;
+const tabs = ["All results", "ML performance", "Response analytics", "Forecast evaluation"] as const;
 type Tab = (typeof tabs)[number];
-type ArenaSummary = {
-  id: string;
-  status: string;
-  suite?: string;
-  seed?: number;
-  completed_scenarios?: number;
-  manifest_sha256?: string;
-  response_comparison?: Record<string, {
-    threat_containment_rate: number;
-    case_detection_recall: number;
-    false_positive_cases: number;
-    mean_weighted_availability_60s: number;
-    service_floor_violation_replicates: number;
-    human_review_cases: number;
-    rollback_success_rate: number | null;
-    mean_response_latency_ms: number;
-    prediction_disagreement_cases: number;
-  }> | null;
-  temporal_detector?: {
-    held_out_family_metrics: Record<string, { all_test_families: { f1: number; precision: number; recall: number; false_positive_rate: number } }>;
-    known_profile_seed_summary: Record<string, { mean_f1_across_seeds: number; sd_f1_across_seeds: number }>;
-    unseen_profile_seed_summary: Record<string, { mean_f1_across_seeds: number; sd_f1_across_seeds: number }>;
-    split: { primary_test: { windows: number }; independent_seed_tests: number[] };
-    production_detector_changed: boolean;
-  } | null;
-};
-
 function Metric({
   label,
   value,
@@ -172,36 +145,13 @@ function ComparisonChart({
 export function Analytics({ data }: { data: Results }) {
   const [tab, setTab] = useState<Tab>("All results");
   const [matrixKey, setMatrixKey] = useState("hybrid");
-  const [arena, setArena] = useState<ArenaSummary | null>(null);
-  const [arenaUnavailable, setArenaUnavailable] = useState(false);
-  useEffect(() => {
-    let active = true;
-    fetch("/api/arena/summary/latest", { cache: "no-store" })
-      .then(async (response) => {
-        if (response.status === 404) {
-          if (active) setArenaUnavailable(true);
-          return null;
-        }
-        if (!response.ok) throw Error("Could not load the latest Arena result");
-        return (await response.json()) as ArenaSummary;
-      })
-      .then((result) => {
-        if (active && result) setArena(result);
-      })
-      .catch(() => {
-        if (active) setArenaUnavailable(true);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
   const models = Object.entries(data.ml.models);
   const strategies = Object.entries(data.response);
   const model = data.ml.models[matrixKey] ?? models[0]?.[1];
   const hybrid = data.ml.models.hybrid;
   const o3 = data.response.dependency_aware;
-  const detection = tab !== "Response analytics" && tab !== "Foresight + Arena";
-  const response = tab !== "ML performance" && tab !== "Foresight + Arena";
+  const detection = tab !== "Response analytics" && tab !== "Forecast evaluation";
+  const response = tab !== "ML performance" && tab !== "Forecast evaluation";
   const temporalDetector = data.temporal_detector;
   const seconds = (value: number) => value.toFixed(1) + " s";
   const maxResponse = Math.max(
@@ -241,7 +191,7 @@ export function Analytics({ data }: { data: Results }) {
             </button>
           ))}
         </div>
-        <span className="bench-scope">Synthetic benchmark</span>
+        <span className="bench-scope">Historical synthetic benchmark</span>
       </div>
       <div className="bench-stats">
         {hybrid && (
@@ -525,16 +475,16 @@ export function Analytics({ data }: { data: Results }) {
           </div>
         </section>
       )}
-      {tab === "Foresight + Arena" && (
+      {tab === "Forecast evaluation" && (
         <div className="bench-new-results">
           <section className="panel bench-panel">
-            <h2>Foresight temporal prediction</h2>
+            <h2>Historical Horizon forecast performance</h2>
             {data.foresight ? (
               <>
                 <p>
                   {data.foresight.model_version} · selected by validation service RMSE · {data.foresight.horizons_seconds.join(" / ")} second horizons · {data.foresight.test.trajectories} held-out trajectories.
                 </p>
-                <div className="bench-scroll" tabIndex={0} role="region" aria-label="Foresight test metrics">
+                <div className="bench-scroll" tabIndex={0} role="region" aria-label="Historical forecast evaluation">
                   <table>
                     <thead>
                       <tr><th>Method</th><th>Service MAE</th><th>Service RMSE</th><th>Risk MAE</th><th>Breach precision</th><th>Breach recall</th><th>Time to degradation</th></tr>
@@ -561,12 +511,12 @@ export function Analytics({ data }: { data: Results }) {
                   Validation-calibrated 90% intervals covered {pct(Number(data.foresight.test.learned_90_interval_service_coverage))} of held-out service values. Test rows were not used to select the model.
                 </p>
               </>
-            ) : <p>Foresight evaluation is not present in the generated benchmark yet.</p>}
+            ) : <p>This historical benchmark has no forecast evaluation.</p>}
           </section>
           {temporalDetector && (
             <section className="panel bench-panel">
               <h2>Temporal detector research comparison</h2>
-              <p>Validation-frozen thresholds on held-out families, independent seeds, and synthetic unseen profiles. The production hybrid remains active.</p>
+              <p>Validation-frozen thresholds on held-out families, independent seeds, and synthetic unseen profiles. The temporal detector was evaluated offline.</p>
               <div className="bench-scroll" tabIndex={0} role="region" aria-label="Temporal detector results">
                 <table>
                   <thead><tr><th>Detector</th><th>Test F1</th><th>Precision</th><th>Recall</th><th>FPR</th><th>Known profile mean F1</th><th>Unseen profile mean F1</th></tr></thead>
@@ -575,8 +525,8 @@ export function Analytics({ data }: { data: Results }) {
                       const metrics = result.all_test_families as { f1: number; precision: number; recall: number; false_positive_rate: number };
                       return <tr key={name} className={name === "temporal_random_forest" ? "bench-highlight" : ""}>
                         <th scope="row">{title(name)}</th><td>{pct(metrics.f1)}</td><td>{pct(metrics.precision)}</td><td>{pct(metrics.recall)}</td><td>{pct(metrics.false_positive_rate)}</td>
-                        <td>{pct(temporalDetector.known_profile_seed_summary[name]?.mean_f1_across_seeds ?? 0)}</td>
-                        <td>{pct(temporalDetector.unseen_profile_seed_summary[name]?.mean_f1_across_seeds ?? 0)}</td>
+                        <td>{temporalDetector.known_profile_seed_summary[name] ? pct(temporalDetector.known_profile_seed_summary[name].mean_f1_across_seeds) : "—"}</td>
+                        <td>{temporalDetector.unseen_profile_seed_summary[name] ? pct(temporalDetector.unseen_profile_seed_summary[name].mean_f1_across_seeds) : "—"}</td>
                       </tr>;
                     })}
                   </tbody>
@@ -584,24 +534,7 @@ export function Analytics({ data }: { data: Results }) {
               </div>
             </section>
           )}
-          <section className="panel bench-panel">
-            <h2>Latest Arena response comparison</h2>
-            {arena?.response_comparison ? (
-              <>
-                <p>{title(arena.suite ?? "Arena run")} · {arena.completed_scenarios} synthetic cases · seed {arena.seed} · manifest {arena.manifest_sha256?.slice(0, 18)}…</p>
-                <div className="bench-scroll" tabIndex={0} role="region" aria-label="Latest Arena response comparison">
-                  <table>
-                    <thead><tr><th>Strategy</th><th>Threat containment</th><th>Detection recall</th><th>False-positive cases</th><th>Service availability</th><th>Floor breach replicates</th><th>Reviews</th><th>Rollback success</th><th>Latency ms</th></tr></thead>
-                    <tbody>{Object.entries(arena.response_comparison).map(([name, metric]) => <tr key={name} className={name === "o3_foresight_joint" ? "bench-highlight" : ""}>
-                      <th scope="row">{title(name)}</th><td>{pct(metric.threat_containment_rate)}</td><td>{pct(metric.case_detection_recall)}</td><td>{metric.false_positive_cases}</td><td>{pct(metric.mean_weighted_availability_60s)}</td><td>{metric.service_floor_violation_replicates}</td><td>{metric.human_review_cases}</td><td>{metric.rollback_success_rate == null ? "—" : pct(metric.rollback_success_rate)}</td><td>{metric.mean_response_latency_ms.toFixed(2)}</td>
-                    </tr>)}</tbody>
-                  </table>
-                </div>
-              </>
-            ) : (
-              <p>{arenaUnavailable ? "No completed Arena report yet. Run the quick or comprehensive suite in Simulation Lab." : "Arena run status: " + (arena?.status ?? "loading")}</p>
-            )}
-          </section>
+
         </div>
       )}
     </div>

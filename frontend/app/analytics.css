@@ -1,8 +1,8 @@
 .o3-benchmark {
-  --bench-ink: #15294b;
-  --bench-muted: #50647b;
-  --bench-line: #dce5ef;
-  --bench-blue: #2069b7;
+  --bench-ink: var(--text);
+  --bench-muted: var(--muted);
+  --bench-line: var(--line);
+  --bench-blue: var(--accent);
   --bench-light: #67a5df;
   display: grid;
   gap: 16px;
@@ -34,15 +34,15 @@
   border-radius: 6px;
   padding: 7px 12px;
   font-size: 0.875rem;
-  color: #455a73;
+  color: var(--muted);
 }
 .bench-switch button:hover {
-  background: #eef4fc;
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
 }
 .bench-switch button[aria-pressed="true"] {
-  background: #dceafd;
-  color: #15467d;
-  border-color: #c8ddf6;
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  color: var(--accent);
+  border-color: var(--line);
 }
 .bench-scope {
   color: var(--bench-muted);
@@ -66,9 +66,9 @@
 .bench-stat,
 .o3-benchmark .bench-panel {
   border: 1px solid var(--bench-line);
-  background: #fff;
-  border-radius: 9px;
-  box-shadow: 0 2px 7px rgb(29 58 98 / 0.035);
+  background: var(--surface);
+  border-radius: 5px;
+  box-shadow: none;
   min-width: 0;
 }
 .bench-stat {
@@ -82,15 +82,15 @@
   place-items: center;
   flex-shrink: 0;
   border-radius: 50%;
-  background: #ebf3fd;
-  color: #216abd;
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  color: var(--accent);
 }
 .bench-symbol-shield {
-  background: #e6f5ed;
-  color: #22794d;
+  background: color-mix(in srgb, #308463 12%, var(--surface));
+  color: var(--text);
 }
 .bench-stat-label {
-  color: #344863;
+  color: var(--text);
   line-height: 1.25;
   font-size: 0.82rem;
   font-weight: 600;
@@ -159,15 +159,15 @@
   min-height: 36px;
 }
 .bench-chart-row + .bench-chart-row {
-  border-top: 1px solid #edf1f6;
+  border-top: 1px solid var(--line);
 }
 .bench-chart-name {
-  color: #455a71;
+  color: var(--muted);
   font-size: 0.8rem;
   line-height: 1.3;
 }
 .bench-accent .bench-chart-name {
-  color: #164c87;
+  color: var(--accent);
   font-weight: 650;
 }
 .bench-measure {
@@ -177,14 +177,14 @@
   gap: 7px;
 }
 .bench-measure > span {
-  color: #41536b;
+  color: var(--muted);
   text-align: right;
   font-size: 0.76rem;
   line-height: 1.25;
 }
 .bench-track {
   width: 100%;
-  background-color: #eff4fa;
+  background-color: var(--canvas);
   height: 6px;
   border-radius: 4px;
 }
@@ -217,7 +217,7 @@
   place-items: stretch;
 }
 .bench-donut > div {
-  background: #fff;
+  background: var(--surface);
   border-radius: 50%;
   display: flex;
   align-items: center;
@@ -257,7 +257,7 @@
   margin-top: 12px;
 }
 .bench-scroll:focus-visible {
-  outline: 2px solid #2279c8;
+  outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 .o3-benchmark table {
@@ -268,20 +268,20 @@
 .o3-benchmark td,
 .o3-benchmark th {
   padding: 9px 8px;
-  border-bottom: 1px solid #e5ecf4;
-  color: #32465e;
+  border-bottom: 1px solid var(--line);
+  color: var(--text);
   background: transparent;
 }
 .o3-benchmark thead th {
-  background: #f4f7fc;
-  color: #43566d;
+  background: var(--canvas);
+  color: var(--muted);
   font-size: 0.75rem;
   line-height: 1.35;
   font-weight: 600;
 }
 .o3-benchmark tbody th,
 .o3-benchmark .bench-treatment {
-  color: #233a55;
+  color: var(--text);
   font-size: 0.82rem;
   font-weight: 550;
   text-align: left;
@@ -296,8 +296,8 @@
   border-bottom: 0;
 }
 .o3-benchmark tbody .bench-highlight > * {
-  background: #eaf3ff;
-  color: #13477f;
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  color: var(--accent);
   font-weight: 650;
 }
 .bench-new-results {
@@ -306,7 +306,7 @@
 }
 .bench-caveat {
   margin-top: 9px !important;
-  color: #63758a !important;
+  color: var(--muted) !important;
   font-size: 0.79rem !important;
 }
 @media (max-width: 1150px) {

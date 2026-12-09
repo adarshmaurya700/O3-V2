@@ -1,829 +1,499 @@
 "use client";
 
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  type CSSProperties,
-  type KeyboardEvent,
-  useCallback,
-  useMemo,
-  useState,
-} from "react";
+  ArrowUpRight, ChevronDown, ChevronRight, Focus, Layers3, Maximize, Minus, Network, Plus, ScanSearch, Shrink, Waves,
+} from "lucide-react";
 import {
-  Background,
-  Controls,
-  Handle,
-  MarkerType,
-  Position,
-  ReactFlow,
-  type Node,
-  type NodeProps,
+  Background, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, useReactFlow, useViewport,
+  type Edge, type Node, type NodeProps,
 } from "@xyflow/react";
 import { NetworkIcon } from "./network-icons";
+import { NetworkInspector } from "./network-inspector";
+import { AssetInventory } from "./operations-views";
 import {
-  type Device,
-  type Graph,
-  type Incident,
-  type Snap,
-  pct,
-  title,
-} from "./types";
+  type Asset, type AssetState, type ImpactForecast, type Link, type NetworkMode,
+  assetName, assetState, linkId, networkModes, networkPaths, openIncident, recordedForecasts, stateLabels, tracePaths, zoneFor, zones,
+} from "./network-model";
+import { type Graph, type HorizonSeconds, type Incident, type Snap, horizonSeconds, pct, title } from "./types";
 import "./topology.css";
 
-type Asset = Graph["nodes"][number];
-type Tone = "normal" | "attention" | "risk";
-type Condition = { tone: Tone; name: string };
-type GraphProps = { graph: Graph; snap: Snap; incident?: Incident };
 type Point = { x: number; y: number };
-type FlowCard = Node<
-  {
-    label: string;
-    icon: string;
-    condition: Condition;
-    focal: boolean;
-    selected: boolean;
-  },
-  "asset"
->;
-type InspectorTab = "Overview" | "Dependencies" | "Incidents";
+type ZonePanel = { id: string; name: string; count: number; position: Point; width: number; height: number; collapsed: boolean };
+type AssetNode = Node<{
+  name: string;
+  icon: string;
+  subtitle: string;
+  state: AssetState;
+  forecast?: number;
+  belowFloor: boolean;
+  caseCount: number;
+  focused: boolean;
+  relation: "upstream" | "downstream" | "dimmed" | null;
+  planned: boolean;
+}, "asset">;
+type ZoneNode = Node<{
+  name: string;
+  count: number;
+  collapsed: boolean;
+  toggle: () => void;
+}, "zone">;
+type ExplorerNode = AssetNode | ZoneNode;
 
-const names: Record<string, string> = {
-  backbone: "Campus backbone",
-  medical_monitor: "Medical monitoring",
-  video_monitor: "Video monitoring",
-  entry_control: "Entry control",
-  climate: "Climate control",
-  sensor: "Medical sensor",
-  care_console: "Care console",
-  reader: "Lobby reader",
-  lock: "Smart lock",
-  temp: "Thermometer",
-  air: "Air sensor",
-  gateway: "East gateway",
-  standby: "West gateway",
-  light: "Smart light",
-  lighting: "Lighting service",
-  security_console: "Security console",
-  camera: "CCTV camera",
-};
-const label = (id: string) => names[id] ?? title(id);
-const toneLabels: Record<Tone, string> = {
-  normal: "Normal",
-  attention: "Attention",
-  risk: "At risk",
-};
-const positions: Record<string, [number, number]> = {
-  sensor: [0, 7],
-  care_console: [0, 103],
-  medical_monitor: [177, 62],
-  gateway: [354, 0],
-  standby: [532, 0],
-  backbone: [355, 149],
-  temp: [720, 55],
-  air: [720, 136],
-  climate: [534, 82],
-  lighting: [540, 208],
-  light: [720, 218],
-  video_monitor: [174, 224],
-  camera: [0, 224],
-  security_console: [352, 343],
-  entry_control: [531, 330],
-  lock: [720, 309],
-  reader: [720, 391],
-};
-// The preview shows three real backbone branches, each with its device or service neighbors.
-const preview: Record<string, [number, number]> = {
-  backbone: [480, 31],
-  medical_monitor: [160, 111],
-  entry_control: [480, 111],
-  climate: [800, 111],
-  sensor: [77, 193],
-  care_console: [243, 193],
-  lock: [397, 193],
-  reader: [563, 193],
-  temp: [717, 193],
-  air: [883, 193],
-};
-const sides = [Position.Left, Position.Right, Position.Top, Position.Bottom];
+const assetWidth = 159;
+const assetHeight = 50;
+const rowGap = 16;
+const modeIcons = { Topology: Network, "Service Dependencies": Layers3, "Response Impact": Waves };
+const fitOptions = { padding: 0.12, maxZoom: 1.08 };
 
-function condition(asset: Asset, snap: Snap): Condition {
-  if (asset.type === "service") {
-    const health = snap.services[asset.id];
-    if (health === undefined)
-      return { tone: "attention", name: "Awaiting probe" };
-    if (!health || health < (asset.threshold ?? 0))
-      return {
-        tone: "risk",
-        name: !health ? "Unavailable" : "Below service floor",
-      };
-    if (health < 1) return { tone: "attention", name: "Reduced capacity" };
-  } else {
-    const device = snap.devices.find((d) => d.id === asset.id);
-    if (!device) return { tone: "attention", name: "Awaiting device" };
-    if (device.policies.includes("isolate") || device.condition === 0)
-      return {
-        tone: "risk",
-        name: device.condition === 0 ? "Unavailable" : "Isolated",
-      };
-    const review = snap.incidents.find(
-      (i) => i.device === asset.id && i.state === "human_review",
-    );
-    if (review)
-      return {
-        tone: ["Critical", "High"].includes(review.priority.level)
-          ? "risk"
-          : "attention",
-        name: "Human review",
-      };
-    if (device.policies.some((action) => action !== "monitor"))
-      return { tone: "attention", name: "Containment active" };
-    if (device.condition < 1)
-      return { tone: "attention", name: "Reduced capacity" };
+function zoneLayout(assets: Asset[], collapsed: ReadonlySet<string>, narrow: boolean) {
+  const panels: ZonePanel[] = [];
+  const positions = new Map<string, Point>();
+  const columns = narrow ? 2 : 3;
+  const columnWidth = narrow ? 180 : 231;
+  const gap = 16;
+  const width = columnWidth * columns + gap * (columns - 1);
+  const core = zones[0];
+  const coreAssets = assets.filter((asset) => zoneFor(asset.id).id === core.id);
+  const isCoreCollapsed = collapsed.has(core.id);
+  let top = 0;
+
+  if (coreAssets.length) {
+    const inputs = coreAssets.filter((asset) => asset.id !== "backbone");
+    const backbone = coreAssets.find((asset) => asset.id === "backbone");
+    const height = isCoreCollapsed ? 44 : inputs.length && backbone ? 174 : 108;
+    panels.push({ id: core.id, name: core.name, count: coreAssets.length, position: { x: 0, y: 0 }, width, height, collapsed: isCoreCollapsed });
+    if (!isCoreCollapsed) {
+      inputs.forEach((asset, index) => positions.set(asset.id, {
+        x: width * ((index + 0.5) / inputs.length) - assetWidth / 2,
+        y: 43,
+      }));
+      if (backbone) positions.set(backbone.id, { x: (width - assetWidth) / 2, y: inputs.length ? 112 : 43 });
+    }
+    top = height + gap;
   }
-  return { tone: "normal", name: "Normal" };
+
+  const groups = zones.slice(1).map((zone) => ({
+    zone, members: assets.filter((asset) => zoneFor(asset.id).id === zone.id),
+  })).filter(({ members }) => members.length > 0);
+  if (narrow) groups.sort((a, b) => b.members.length - a.members.length);
+
+  for (let offset = 0; offset < groups.length; offset += columns) {
+    const stack = groups.slice(offset, offset + columns);
+    let tallest = 0;
+    stack.forEach(({ zone, members }, column) => {
+      const isCollapsed = collapsed.has(zone.id);
+      const height = isCollapsed ? 44 : 51 + members.length * (assetHeight + 8);
+      const x = column * (columnWidth + gap);
+      panels.push({ id: zone.id, name: zone.name, count: members.length, position: { x, y: top }, width: columnWidth, height, collapsed: isCollapsed });
+      if (!isCollapsed) {
+        members.forEach((asset, index) => positions.set(asset.id, {
+          x: x + (columnWidth - assetWidth) / 2, y: top + 42 + index * (assetHeight + 8),
+        }));
+      }
+      tallest = Math.max(tallest, height);
+    });
+    top += tallest + gap;
+  }
+  return { panels, positions };
 }
 
-function direct(graph: Graph, id: string, upstream: boolean) {
-  return graph.edges
-    .filter((edge) => (upstream ? edge.target : edge.source) === id)
-    .map((edge) => ({
-      id: upstream ? edge.source : edge.target,
-      redundant: edge.redundant,
-    }));
-}
-
-function Dot({ value }: { value: Condition }) {
-  return <span className={"net-dot net-" + value.tone} title={value.name} />;
-}
-
-function AssetButtons({
-  entries,
-  onSelect,
-}: {
-  entries: { id: string; redundant: boolean }[];
-  onSelect: (id: string) => void;
-}) {
-  return (
-    <ul className="net-related">
-      {entries.map(({ id, redundant }) => (
-        <li key={id}>
-          <button type="button" onClick={() => onSelect(id)}>
-            <NetworkIcon name={id} size={16} />
-            <span>{label(id)}</span>
-            {redundant && <small>Redundant</small>}
-          </button>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-export function NetworkOverview({
-  graph,
-  snap,
-  incident,
-  onOpen,
-}: GraphProps & { onOpen: () => void }) {
-  const [mode, setMode] = useState<"Topology" | "Dependencies">("Topology");
-  const [focus, setFocus] = useState(incident?.device ?? "backbone");
-  const displayed = Object.keys(preview).flatMap((id) => {
-    const asset = graph.nodes.find((node) => node.id === id);
-    return asset ? [asset] : [];
+// The model supplies providers before their consumers. A filter keeps those columns.
+function dependencyLayout(graph: Graph, assets: Asset[]) {
+  const ranks = new Map<string, number>();
+  for (const asset of graph.nodes) {
+    const parents = graph.edges.filter((edge) => edge.target === asset.id);
+    ranks.set(asset.id, Math.max(0, ...parents.map((edge) => (ranks.get(edge.source) ?? 0) + 1)));
+  }
+  const ordered = [...assets].sort((a, b) => zones.indexOf(zoneFor(a.id)) - zones.indexOf(zoneFor(b.id)));
+  const columns = new Map<number, Asset[]>();
+  for (const asset of ordered) {
+    const rank = ranks.get(asset.id) ?? 0;
+    const column = columns.get(rank);
+    if (column) column.push(asset);
+    else columns.set(rank, [asset]);
+  }
+  const height = Math.max(1, ...[...columns.values()].map((column) => column.length));
+  const positions = new Map<string, Point>();
+  [...columns.entries()].sort(([a], [b]) => a - b).forEach(([, column], index) => {
+    column.forEach((asset, row) => {
+      const centered = row + (height - column.length) / 2;
+      const providerRows = column.length === 1 ? graph.edges.flatMap((edge) => {
+        const provider = positions.get(edge.source);
+        return edge.target === asset.id && provider ? [provider.y] : [];
+      }) : [];
+      const y = providerRows.length
+        ? providerRows.reduce((sum, position) => sum + position, 0) / providerRows.length
+        : centered * (assetHeight + rowGap);
+      positions.set(asset.id, { x: index * (assetWidth + 55), y });
+    });
   });
-  const asset = graph.nodes.find((n) => n.id === focus) ?? graph.nodes[0];
-  const choose = (id: string) => {
-    setFocus(id);
-    setMode("Dependencies");
-  };
-  return (
-    <section className="net-overview net-surface" aria-label="Network overview">
-      <div className="net-panel-head">
-        <div className="net-heading">
-          <NetworkIcon name="network" size={24} />
-          <div>
-            <h2>Network overview</h2>
-            <p>Connected devices and service dependencies</p>
-          </div>
-        </div>
-        <div className="net-panel-actions">
-          <div className="net-segment" aria-label="Network view">
-            {(["Topology", "Dependencies"] as const).map((v) => (
-              <button
-                type="button"
-                key={v}
-                aria-pressed={mode === v}
-                onClick={() => setMode(v)}
-              >
-                {v}
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            className="net-icon-button"
-            onClick={onOpen}
-            aria-label="Open full network topology"
-            title="Open full network topology"
-          >
-            <NetworkIcon name="expand" size={17} />
-          </button>
-        </div>
-      </div>
-      {mode === "Topology" ? (
-        <div
-          className="net-preview-scroll"
-          tabIndex={0}
-          role="region"
-          aria-label="Network diagram"
-        >
-          <div
-            className="net-preview"
-            role="group"
-            aria-label="Medical monitoring, entry control and climate control dependencies"
-          >
-            <svg
-              className="net-preview-lines"
-              viewBox="0 0 960 225"
-              preserveAspectRatio="none"
-              aria-hidden="true"
-            >
-              {graph.edges
-                .filter((e) => preview[e.source] && preview[e.target])
-                .map((e) => {
-                  const [ax, ay] = preview[e.source];
-                  const [bx, by] = preview[e.target];
-                  const offset = by > ay ? 22 : -22;
-                  const start = ay + offset;
-                  const end = by - offset;
-                  const mid = (start + end) / 2;
-                  return (
-                    <g key={e.source + "-" + e.target}>
-                      <path
-                        d={`M ${ax} ${start} C ${ax} ${mid + 5} ${ax} ${mid} ${ax + (bx - ax) * 0.13} ${mid} H ${bx - (bx - ax) * 0.13} Q ${bx} ${mid} ${bx} ${end}`}
-                        strokeDasharray={e.redundant ? "4 3" : undefined}
-                      />
-                      <circle cx={bx} cy={end} r="2.4" />
-                    </g>
-                  );
-                })}
-            </svg>
-            {displayed.map((a) => {
-              const [x, y] = preview[a.id];
-              const state = condition(a, snap);
-              return (
-                <button
-                  type="button"
-                  key={a.id}
-                  className={`net-preview-card net-${state.tone} ${a.id === "backbone" ? "net-focal" : ""} ${y === 111 ? "net-branch" : ""}`}
-                  style={
-                    {
-                      "--node-x": x / 9.6 + "%",
-                      "--node-y": y / 2.25 + "%",
-                      gridArea: a.id,
-                    } as CSSProperties
-                  }
-                  aria-label={
-                    label(a.id) + ", " + state.name + ". View dependencies"
-                  }
-                  onClick={() => choose(a.id)}
-                >
-                  <NetworkIcon name={a.id} size={22} />
-                  <span>
-                    {label(a.id)}
-                    {(a.id === "backbone" || y === 111) && (
-                      <small>
-                        {a.id === "backbone"
-                          ? direct(graph, a.id, true).length + " gateway paths"
-                          : "Service"}
-                      </small>
-                    )}
-                  </span>
-                  <Dot value={state} />
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      ) : (
-        asset && (
-          <div className="net-dependency-view">
-            <label>
-              Selected asset
-              <select
-                value={asset.id}
-                onChange={(e) => setFocus(e.target.value)}
-              >
-                {graph.nodes.map((n) => (
-                  <option key={n.id} value={n.id}>
-                    {label(n.id)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div>
-              <h3>Depends on</h3>
-              {direct(graph, asset.id, true).length ? (
-                <AssetButtons
-                  entries={direct(graph, asset.id, true)}
-                  onSelect={choose}
-                />
-              ) : (
-                <p>No upstream dependency</p>
-              )}
-            </div>
-            <div>
-              <h3>Feeds</h3>
-              {direct(graph, asset.id, false).length ? (
-                <AssetButtons
-                  entries={direct(graph, asset.id, false)}
-                  onSelect={choose}
-                />
-              ) : (
-                <p>No downstream service</p>
-              )}
-            </div>
-          </div>
-        )
-      )}
-    </section>
-  );
+  return { panels: [] as ZonePanel[], positions };
 }
 
-function NodeCard({ data }: NodeProps<FlowCard>) {
+function AssetMarker({ data }: NodeProps<AssetNode>) {
   return (
     <div
-      className={`net-flow-card net-${data.condition.tone} ${data.focal ? "net-focal" : ""} ${data.selected ? "net-selected" : ""}`}
+      className="nx-asset"
+      data-relation={data.relation ?? undefined}
+      data-selected={data.focused}
+      data-plan-target={data.planned}
+      title={data.name + " · " + data.state.label}
     >
-      {sides.map((side) => (
-        <span key={side}>
-          <Handle id={side + "-source"} type="source" position={side} />
-          <Handle id={side + "-target"} type="target" position={side} />
+      <Handle type="target" position={Position.Left} id="left" />
+      <Handle type="target" position={Position.Top} id="top" />
+      <span className="nx-asset-icon"><NetworkIcon name={data.icon} size={17} /></span>
+      <span className="nx-asset-text">
+        <strong>{data.name}</strong>
+        <span className="nx-asset-caption">
+          {data.subtitle}
+          {data.forecast !== undefined && <span className="nx-forecast-chip" data-below-floor={data.belowFloor}>Forecast {pct(data.forecast)}</span>}
         </span>
-      ))}
-      <NetworkIcon name={data.icon} />
-      <span>{data.label}</span>
-      <Dot value={data.condition} />
+      </span>
+      <span className="nx-asset-indicators">
+        <span className="nx-dot" data-tone={data.state.tone} aria-label={data.state.label} />
+        {data.caseCount > 0 && <span title={data.caseCount + " open incidents"}>{data.caseCount}</span>}
+      </span>
+      <Handle type="source" position={Position.Right} id="right" />
+      <Handle type="source" position={Position.Bottom} id="bottom" />
     </div>
   );
 }
-const nodeTypes = { asset: NodeCard };
 
-function handles(start: Point, end: Point) {
-  const dx = end.x - start.x,
-    dy = end.y - start.y;
-  const horizontal = Math.abs(dx) >= 1.4 * Math.abs(dy);
-  const out = horizontal
-    ? dx > 0
-      ? Position.Right
-      : Position.Left
-    : dy > 0
-      ? Position.Bottom
-      : Position.Top;
-  const into = horizontal
-    ? dx > 0
-      ? Position.Left
-      : Position.Right
-    : dy > 0
-      ? Position.Top
-      : Position.Bottom;
-  return { sourceHandle: out + "-source", targetHandle: into + "-target" };
+function ZoneFrame({ data }: NodeProps<ZoneNode>) {
+  return (
+    <div className="nx-zone" data-collapsed={data.collapsed}>
+      <button className="nx-zone-toggle nopan" onClick={data.toggle} type="button"
+        aria-label={(data.collapsed ? "Expand " : "Collapse ") + data.name + " zone"} aria-expanded={!data.collapsed}>
+        {data.collapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
+        <strong>{data.name}</strong>
+        <span>{data.count} {data.count === 1 ? "asset" : "assets"}</span>
+      </button>
+    </div>
+  );
 }
 
-function Inspector({
-  asset,
-  graph,
-  snap,
-  device,
-  tab,
-  setTab,
-  onSelect,
-  onClose,
-  onInvestigate,
-}: {
-  asset: Asset;
+const nodeTypes = { asset: AssetMarker, zone: ZoneFrame };
+
+function MapControls({ full, toggleFullscreen }: { full: boolean; toggleFullscreen: () => void }) {
+  const { zoomIn, zoomOut, fitView } = useReactFlow();
+  const { zoom } = useViewport();
+  return (
+    <div className="nx-map-controls" role="group" aria-label="Map controls">
+      <button type="button" className="nx-map-button" aria-label="Zoom in" title="Zoom in" onClick={() => void zoomIn()}><Plus size={15} /></button>
+      <output aria-label="Map zoom">{Math.round(zoom * 100)}%</output>
+      <button type="button" className="nx-map-button" aria-label="Zoom out" title="Zoom out" onClick={() => void zoomOut()}><Minus size={15} /></button>
+      <button type="button" className="nx-map-button" aria-label="Fit to view" title="Fit to view" onClick={() => void fitView(fitOptions)}><Focus size={15} /></button>
+      <button type="button" className="nx-map-button" aria-label={full ? "Exit fullscreen" : "Fullscreen"} title={full ? "Exit fullscreen" : "Fullscreen"} onClick={toggleFullscreen}>
+        {full ? <Shrink size={15} /> : <Maximize size={15} />}
+      </button>
+    </div>
+  );
+}
+
+function LinkLegend({ mode, focused, activeForecast }: { mode: NetworkMode; focused: boolean; activeForecast: boolean }) {
+  return (
+    <div className="nx-legend" aria-label="Map legend">
+      {mode === "Topology" ? <><span><i className="nx-key is-alternate" /> Redundant gateway path</span><span>Zones group assets by function.</span></> : (
+        <>
+          <span><i className="nx-key is-arrow" /> Provider → dependent service</span>
+          <span><i className="nx-key is-alternate" /> Redundant input</span>
+        </>
+      )}
+      {focused && <><span><i className="nx-key is-upstream" /> Upstream</span><span><i className="nx-key is-downstream" /> Downstream</span></>}
+      {activeForecast && <span><i className="nx-key is-plan" /> Plan path</span>}
+    </div>
+  );
+}
+
+export function NetworkExplorer({ graph, snap, incident, initialImpact, preview, onInvestigate, onHorizon }: {
   graph: Graph;
   snap: Snap;
-  device?: Device;
-  tab: InspectorTab;
-  setTab: (t: InspectorTab) => void;
-  onSelect: (id: string) => void;
-  onClose: () => void;
-  onInvestigate?: (id: string) => void;
+  incident?: Incident;
+  initialImpact: boolean;
+  preview: ImpactForecast | null;
+  onInvestigate: (id: string) => void;
+  onHorizon: (id?: string) => void;
 }) {
-  const state = condition(asset, snap),
-    upstream = direct(graph, asset.id, true),
-    downstream = direct(graph, asset.id, false);
-  const related = snap.incidents.filter(
-    (i) => i.device === asset.id || i.priority.downstream.includes(asset.id),
-  );
-  const foresightIncident = snap.incidents.find(
-    (i) => i.device === asset.id && i.foresight_plan,
-  );
-  const forecast60 = foresightIncident?.foresight_plan?.predicted["60"];
-  const latest = snap.telemetry.find((s) => s.device === asset.id);
-  const fields: [string, string][] = [
-    ["Status", state.name],
-    ["Asset type", device?.category ?? "Service"],
-    ...(device
-      ? ([
-          ["Capacity", pct(device.condition)],
-          ["Policies", device.policies.map(title).join(", ") || "None"],
-          [
-            "Last observed",
-            latest ? latest.time.slice(11, 19) + " UTC" : "No recent sample",
-          ],
-        ] as [string, string][])
-      : ([
-          [
-            "Health",
-            snap.services[asset.id] === undefined
-              ? "Pending"
-              : pct(snap.services[asset.id]),
-          ],
-          ["Service floor", pct(asset.threshold ?? 0)],
-        ] as [string, string][])),
-  ];
-  return (
-    <section className="net-inspector" aria-label="Selected asset">
-      <div className="net-inspector-title">
-        <span className="net-inspector-icon">
-          <NetworkIcon name={asset.id} size={25} />
-        </span>
-        <div>
-          <h3>{label(asset.id)}</h3>
-          <small>
-            {asset.critical ? "Critical " : ""}
-            {asset.type}
-          </small>
-        </div>
-        <button
-          type="button"
-          className="net-icon-button"
-          onClick={onClose}
-          aria-label="Close asset details"
-        >
-          <NetworkIcon name="close" size={15} />
-        </button>
-      </div>
-      <div className="net-tabs">
-        {(["Overview", "Dependencies", "Incidents"] as const).map((t) => (
-          <button
-            type="button"
-            key={t}
-            aria-pressed={tab === t}
-            onClick={() => setTab(t)}
-          >
-            {t}
-          </button>
-        ))}
-      </div>
-      {tab === "Overview" && (
-        <>
-          <dl className="net-facts">
-            {fields.map(([field, value]) => (
-              <div key={field}>
-                <dt>{field}</dt>
-                <dd>
-                  {field === "Status" && <Dot value={state} />} {value}
-                </dd>
-              </div>
-            ))}
-          </dl>
-          <h4>
-            Connected assets <span>{upstream.length + downstream.length}</span>
-          </h4>
-          <AssetButtons
-            entries={[...upstream, ...downstream]}
-            onSelect={onSelect}
-          />
-          {foresightIncident && forecast60 && (
-            <section className="net-forecast" aria-label="Foresight service forecast">
-              <h4>Foresight · 60 second horizon</h4>
-              <p>
-                {foresightIncident.joint_group
-                  ? "Joint response " + foresightIncident.joint_group
-                  : "Selected action " + title(foresightIncident.foresight_plan!.selected_action)}
-              </p>
-              <ul>
-                {Object.entries(forecast60.services).map(([service, value]) => (
-                  <li key={service}>
-                    <span>{label(service)}</span>
-                    <strong>{pct(value.predicted)}</strong>
-                    <small>{pct(value.lower_90)}–{pct(value.upper_90)}</small>
-                  </li>
-                ))}
-              </ul>
-              {foresightIncident.temporal_verification && (
-                <small className="net-forecast-verification">
-                  Independent verification {foresightIncident.temporal_verification.verified ? "passed" : "failed"}
-                  {foresightIncident.temporal_verification.prediction_disagreement
-                    ? " · prediction disagreement"
-                    : ""}
-                </small>
-              )}
-            </section>
-          )}
-        </>
-      )}
-      {tab === "Dependencies" && (
-        <>
-          <h4>Upstream dependencies</h4>
-          {upstream.length ? (
-            <AssetButtons entries={upstream} onSelect={onSelect} />
-          ) : (
-            <p>No upstream dependency.</p>
-          )}
-          <h4>Downstream services</h4>
-          {downstream.length ? (
-            <AssetButtons entries={downstream} onSelect={onSelect} />
-          ) : (
-            <p>No downstream service.</p>
-          )}
-        </>
-      )}
-      {tab === "Incidents" && (
-        <>
-          <h4>
-            Related incidents <span>{related.length}</span>
-          </h4>
-          {related.length ? (
-            <ul className="net-inspector-incidents">
-              {related.map((i) => (
-                <li key={i.id}>
-                  {onInvestigate ? (
-                    <button type="button" onClick={() => onInvestigate(i.id)}>
-                      {i.id}
-                    </button>
-                  ) : (
-                    <strong>{i.id}</strong>
-                  )}
-                  <small>
-                    {i.priority.level} · {title(i.state)}
-                  </small>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p>No related incidents in this run.</p>
-          )}
-        </>
-      )}
-      {tab !== "Incidents" && related.length > 0 && onInvestigate && (
-        <button
-          type="button"
-          className="net-investigate"
-          onClick={() => onInvestigate(related[0].id)}
-        >
-          Investigate incident
-        </button>
-      )}
-    </section>
-  );
-}
+  const [mode, setMode] = useState<NetworkMode>(initialImpact ? "Response Impact" : "Topology");
+  const [focus, setFocus] = useState(() => {
+    const forecastDevice = initialImpact && preview?.runId === snap.run.id
+      ? snap.incidents.find((row) => Object.hasOwn(preview.actions, row.id))?.device : undefined;
+    return graph.edges.find((edge) => edge.source === forecastDevice)?.target
+      ?? graph.nodes.find((node) => node.id === "backbone")?.id ?? graph.nodes[0]?.id ?? "";
+  });
+  const [search, setSearch] = useState("");
+  const [zoneFilter, setZoneFilter] = useState("");
+  const [assetFilter, setAssetFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [forecastId, setForecastId] = useState("");
+  const [horizon, setHorizon] = useState<HorizonSeconds>("60");
+  const [narrow, setNarrow] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [fallbackFullscreen, setFallbackFullscreen] = useState(false);
+  const workbench = useRef<HTMLDivElement>(null);
+  const inspector = useRef<HTMLElement>(null);
 
-export function Topology({
-  graph,
-  snap,
-  incident,
-  onInvestigate,
-}: GraphProps & { onInvestigate?: (id: string) => void }) {
-  const [focus, setFocus] = useState<string | null>(
-    incident?.device ?? "sensor",
-  );
-  const [tab, setTab] = useState<InspectorTab>("Overview");
-  const [category, setCategory] = useState("All assets");
-  const [status, setStatus] = useState("All statuses");
-  const [query, setQuery] = useState("");
-  const [expanded, setExpanded] = useState(false);
-  const focusAsset = graph.nodes.find((n) => n.id === focus);
-  const choose = useCallback((id: string) => {
-    setFocus(id);
-    setTab("Overview");
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 680px)");
+    const change = () => setNarrow(media.matches);
+    change();
+    media.addEventListener("change", change);
+    return () => media.removeEventListener("change", change);
   }, []);
-  const { nodes, edges } = useMemo(() => {
-    const lower = query.toLowerCase().trim();
-    const nodes: FlowCard[] = graph.nodes.flatMap((asset, index) => {
-      const state = condition(asset, snap);
-      if (
-        (category === "Devices" && asset.type !== "device") ||
-        (category === "Services" && asset.type !== "service") ||
-        (category === "Critical assets" && !asset.critical)
-      )
-        return [];
-      if (status !== "All statuses" && toneLabels[state.tone] !== status)
-        return [];
-      if (
-        lower &&
-        ![asset.id, label(asset.id), asset.category].some((s) =>
-          s?.toLowerCase().includes(lower),
-        )
-      )
-        return [];
-      const [x, y] = positions[asset.id] ?? [
-        (index % 5) * 180,
-        480 + Math.floor(index / 5) * 72,
-      ];
-      return [
-        {
-          id: asset.id,
-          type: "asset" as const,
-          position: { x, y },
-          ariaLabel: label(asset.id) + ", " + state.name,
-          ariaRole: "button",
-          domAttributes: {
-            "aria-pressed": focus === asset.id,
-            onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
-              if (event.key === "Enter" || event.key === " ") {
-                event.preventDefault();
-                choose(asset.id);
-              }
-            },
-          },
-          data: {
-            icon: asset.id,
-            label: label(asset.id),
-            condition: state,
-            focal: asset.id === "backbone",
-            selected: focus === asset.id,
-          },
-        },
-      ];
-    });
-    const byId = new Map(nodes.map((n) => [n.id, n]));
-    const edges = graph.edges.flatMap((e) => {
-      const from = byId.get(e.source),
-        to = byId.get(e.target);
-      if (!from || !to) return [];
-      const emphasis = focus === e.source || focus === e.target;
-      const stroke = emphasis ? "#5689b8" : "#a7b9cc";
-      return [
-        {
-          id: e.source + "-" + e.target,
-          source: e.source,
-          target: e.target,
-          ...handles(from.position, to.position),
-          type: "smoothstep",
-          pathOptions: { borderRadius: 13, offset: 12 },
-          markerEnd: {
-            type: MarkerType.ArrowClosed,
-            width: 9,
-            height: 9,
-            color: stroke,
-          },
-          style: {
-            stroke,
-            strokeWidth: emphasis ? 1.7 : 1.25,
-            strokeDasharray: e.redundant ? "5 4" : undefined,
-          },
-        },
-      ];
-    });
-    return { nodes, edges };
-  }, [category, status, query, graph, snap, focus, choose]);
-  const serviceValues = Object.values(snap.services);
-  const risk = graph.nodes.filter(
-    (n) => condition(n, snap).tone === "risk",
-  ).length;
-  const metrics = [
-    ["devices", "Total devices", snap.devices.length],
-    [
-      "services",
-      "Critical services",
-      graph.nodes.filter((n) => n.type === "service" && n.critical).length,
-    ],
-    ["warning", "At risk", risk],
-    [
-      "sensor",
-      "Service health",
-      serviceValues.length
-        ? pct(serviceValues.reduce((a, b) => a + b, 0) / serviceValues.length)
-        : "Pending",
-    ],
-  ] as const;
-  const visibleFocus = focusAsset && nodes.some((n) => n.id === focusAsset.id);
-  const navigateToAsset = (id: string) => {
-    setCategory("All assets");
-    setStatus("All statuses");
-    setQuery("");
-    choose(id);
+  useEffect(() => {
+    const change = () => setFullscreen(document.fullscreenElement === workbench.current);
+    document.addEventListener("fullscreenchange", change);
+    return () => document.removeEventListener("fullscreenchange", change);
+  }, []);
+  useEffect(() => {
+    if (!fallbackFullscreen) return;
+    const oldOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const escape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") setFallbackFullscreen(false);
+    };
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.body.style.overflow = oldOverflow;
+      document.removeEventListener("keydown", escape);
+    };
+  }, [fallbackFullscreen]);
+
+  const toggleFullscreen = async () => {
+    const element = workbench.current;
+    if (!element) return;
+    if (fallbackFullscreen) return setFallbackFullscreen(false);
+    if (document.fullscreenElement === element) return void document.exitFullscreen();
+    try {
+      await element.requestFullscreen();
+    } catch {
+      setFallbackFullscreen(true);
+    }
   };
+
+  const toggleZone = useCallback((id: string) => {
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const paths = useMemo(() => networkPaths(graph), [graph]);
+  const deviceById = useMemo(() => new Map(snap.devices.map((device) => [device.id, device])), [snap.devices]);
+  const openCases = useMemo(() => snap.incidents.filter(openIncident), [snap.incidents]);
+  const stateById = useMemo(() => new Map(graph.nodes.map((asset) => [
+    asset.id, assetState(asset, deviceById.get(asset.id), snap.services[asset.id], openCases.filter((row) => row.device === asset.id)),
+  ])), [graph.nodes, deviceById, snap.services, openCases]);
+  const forecasts = useMemo(() => {
+    const saved = recordedForecasts(snap);
+    return preview?.runId === snap.run.id ? [preview, ...saved] : saved;
+  }, [snap, preview]);
+  const forecast = mode === "Response Impact" ? forecasts.find((plan) => plan.id === forecastId) ?? forecasts[0] : undefined;
+  const planIncidentIds = Object.keys(forecast?.actions ?? {});
+  const planDevices = snap.incidents.filter((row) => planIncidentIds.includes(row.id)).map((row) => row.device);
+  const planPaths = tracePaths(graph.edges, planDevices, "downstream");
+  const estimates = forecast?.predicted[horizon]?.services;
+
+  const logicalLinks = mode === "Topology" ? paths : graph.edges;
+  const upstream = tracePaths(logicalLinks, focus ? [focus] : [], "upstream");
+  const downstream = tracePaths(logicalLinks, focus ? [focus] : [], "downstream");
+  const modelAssets = graph.nodes.filter((asset) => mode !== "Topology" || asset.type === "device" || asset.id === "backbone");
+  const term = search.trim().toLowerCase();
+  const matches = modelAssets.filter((asset) =>
+    (!zoneFilter || zoneFor(asset.id).id === zoneFilter) &&
+    (!assetFilter || (assetFilter === "critical" ? asset.critical : asset.type === assetFilter)) &&
+    (!statusFilter || stateById.get(asset.id)?.tone === statusFilter) &&
+    (!term || [asset.id, assetName(asset.id, deviceById.get(asset.id)), asset.category ?? "", zoneFor(asset.id).name]
+      .some((value) => value.toLowerCase().includes(term))),
+  );
+  const isFiltered = Boolean(term || zoneFilter || assetFilter || statusFilter);
+  const layout = mode === "Topology"
+    ? zoneLayout(matches, collapsed, narrow)
+    : dependencyLayout(graph, matches);
+
+  const nodes: ExplorerNode[] = [
+    ...layout.panels.map<ZoneNode>((zone) => ({
+      id: "zone-" + zone.id, type: "zone", position: zone.position,
+      style: { width: zone.width, height: zone.height }, selectable: false, focusable: false, zIndex: -1,
+      data: { name: zone.name, count: zone.count, collapsed: zone.collapsed, toggle: () => toggleZone(zone.id) },
+    })),
+    ...matches.flatMap<AssetNode>((asset) => {
+      const position = layout.positions.get(asset.id);
+      const state = stateById.get(asset.id);
+      if (!position || !state) return [];
+      const name = assetName(asset.id, deviceById.get(asset.id));
+      const readback = snap.services[asset.id];
+      const estimate = estimates?.[asset.id];
+      const subtitle = asset.type === "service" ? (readback === undefined ? "Current unavailable" : "Current " + pct(readback))
+        : asset.category ?? "Device";
+      const related = focus !== asset.id && (upstream.nodes.has(asset.id) ? "upstream" : downstream.nodes.has(asset.id) ? "downstream" : null);
+      return [{
+        id: asset.id, type: "asset", position, style: { width: assetWidth, height: assetHeight },
+        ariaRole: "button", ariaLabel: name + ", " + state.label, selectable: false, zIndex: 3,
+        domAttributes: {
+          "aria-pressed": focus === asset.id,
+          onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              setFocus(asset.id);
+            }
+          },
+        },
+        data: {
+          name, icon: asset.id, subtitle, state, forecast: estimate?.predicted,
+          belowFloor: estimate ? estimate.predicted < estimate.service_floor : false,
+          focused: focus === asset.id,
+          relation: related || (focus && focus !== asset.id && layout.positions.has(focus) ? "dimmed" : null),
+          planned: planDevices.includes(asset.id),
+          caseCount: openCases.filter((row) => row.device === asset.id).length,
+        },
+      }];
+    }),
+  ];
+
+  const edges: Edge[] = logicalLinks.flatMap((link) => {
+    if (!layout.positions.has(link.source) || !layout.positions.has(link.target)) return [];
+    const id = linkId(link);
+    const relation = upstream.paths.has(id) ? "upstream" : downstream.paths.has(id) ? "downstream" : planPaths.paths.has(id) ? "plan" : "standard";
+    const color = "var(--nx-" + relation + ")";
+    const network = mode === "Topology";
+    return [{
+      id, source: link.source, target: link.target,
+      type: network ? "straight" : "default",
+      sourceHandle: network ? "bottom" : "right", targetHandle: network ? "top" : "left",
+      ariaLabel: assetName(link.source) + " to " + assetName(link.target) + (link.redundant ? ", redundant " : ", ") + (network ? "modeled path" : "dependency"),
+      className: "nx-edge-" + relation + (link.redundant ? " nx-edge-redundant" : ""),
+      style: { stroke: color, strokeWidth: relation === "standard" ? 1.15 : 2, strokeDasharray: link.redundant ? "5 4" : undefined },
+      zIndex: relation === "standard" ? 1 : 2, selectable: false, focusable: false,
+      markerEnd: network ? undefined : { type: MarkerType.ArrowClosed, color, width: 13, height: 13 },
+    }];
+  });
+
+  const selected = graph.nodes.find((asset) => asset.id === focus);
+  const isFull = fullscreen || fallbackFullscreen;
+  const layoutKey = [mode, narrow, ...layout.panels.map((panel) => panel.id + panel.height), ...layout.positions.keys()].join(":");
+  const resetFilters = () => {
+    setSearch("");
+    setZoneFilter("");
+    setAssetFilter("");
+    setStatusFilter("");
+  };
+  const chooseRelated = (id: string) => {
+    if (mode === "Topology" && !modelAssets.some((asset) => asset.id === id)) setMode("Service Dependencies");
+    resetFilters();
+    setCollapsed((current) => {
+      if (!current.has(zoneFor(id).id)) return current;
+      const next = new Set(current);
+      next.delete(zoneFor(id).id);
+      return next;
+    });
+    setFocus(id);
+  };
+  const focusInventory = (id: string) => {
+    chooseRelated(id);
+    workbench.current?.scrollIntoView({ block: "start" });
+  };
+
   return (
-    <div className="net-workspace">
-      <div className="net-metrics">
-        {metrics.map(([icon, name, value]) => (
-          <div className="net-metric" key={name}>
-            <span
-              className={
-                icon === "warning" && risk > 0
-                  ? "net-metric-icon net-risk"
-                  : "net-metric-icon"
-              }
-            >
-              <NetworkIcon name={icon} size={22} />
-            </span>
-            <div>
-              <small>{name}</small>
-              <strong>{value}</strong>
-            </div>
+    <div className="nx-explorer">
+      <section ref={workbench} className={"nx-workbench" + (fallbackFullscreen ? " nx-workbench-expanded" : "")} aria-label="Network Explorer">
+        <div className="nx-workbench-header">
+          <div className="nx-mode-tabs" role="group" aria-label="Network view">
+            {networkModes.map((item) => {
+              const Icon = modeIcons[item];
+              return <button type="button" className="nx-mode-button" key={item} onClick={() => {
+                setMode(item);
+                if (item === "Topology" && assetFilter === "service") setAssetFilter("");
+              }}
+                aria-pressed={mode === item}><Icon size={15} />{item}</button>;
+            })}
           </div>
-        ))}
-      </div>
-      <div
-        className={`net-map-shell net-surface ${expanded ? "net-map-expanded" : ""}`}
-      >
-        <div className="net-toolbar">
-          <label>
-            Category
-            <select
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-            >
-              {["All assets", "Devices", "Services", "Critical assets"].map(
-                (v) => (
-                  <option key={v}>{v}</option>
-                ),
-              )}
-            </select>
-          </label>
-          <label>
-            Status
-            <select value={status} onChange={(e) => setStatus(e.target.value)}>
-              {["All statuses", ...Object.values(toneLabels)].map((v) => (
-                <option key={v}>{v}</option>
-              ))}
-            </select>
-          </label>
-          <label className="net-search">
-            <NetworkIcon name="search" size={16} />
-            <input
-              aria-label="Search topology"
-              placeholder="Search device or service…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </label>
-          <button
-            type="button"
-            className="net-icon-button"
-            aria-label={expanded ? "Restore topology size" : "Expand topology"}
-            aria-pressed={expanded}
-            onClick={() => setExpanded(!expanded)}
-          >
-            <NetworkIcon name={expanded ? "close" : "expand"} size={18} />
-          </button>
+          <span className="nx-model-label">Synthetic campus model</span>
         </div>
-        <div
-          className={`net-map-body ${visibleFocus ? "net-has-inspector" : ""}`}
-        >
-          <div className="net-canvas">
-            {nodes.length ? (
-              <ReactFlow
-                key={nodes.map((n) => n.id).join(":")}
-                nodeTypes={nodeTypes}
-                nodes={nodes}
-                edges={edges}
-                fitView
-                fitViewOptions={{ padding: 0.11, maxZoom: 1.45 }}
-                nodesDraggable={false}
-                nodesConnectable={false}
-                deleteKeyCode={null}
-                minZoom={0.24}
-                maxZoom={2.4}
-                onNodeClick={(_, n) => choose(n.id)}
-                ariaLabelConfig={{
-                  "node.a11yDescription.default":
-                    "Press Enter or Space to inspect this asset.",
-                }}
-              >
-                <Background color="#dce6f0" gap={20} size={0.75} />
-                <Controls showInteractive={false} />
-              </ReactFlow>
-            ) : (
-              <p className="net-empty">No assets match these filters.</p>
-            )}
-            <div className="net-legend" aria-label="Node status">
-              {(["normal", "attention", "risk"] as const).map((tone) => (
-                <span key={tone}>
-                  <Dot value={{ tone, name: toneLabels[tone] }} />
-                  {toneLabels[tone]}
-                </span>
-              ))}
-              <span className="net-dashed-key">Redundant path</span>
-            </div>
+        <div className="nx-toolbar">
+          <label className="nx-search"><ScanSearch size={15} />
+            <input type="search" aria-label="Search topology" placeholder="Search assets or zones" value={search}
+              onChange={(event) => { setSearch(event.target.value); setCollapsed(new Set()); }} />
+          </label>
+          <div className="nx-filters">
+            <label><span>Zone</span><select value={zoneFilter} onChange={(event) => setZoneFilter(event.target.value)}>
+              <option value="">All zones</option>
+              {zones.filter((zone) => modelAssets.some((asset) => zoneFor(asset.id).id === zone.id)).map((zone) => <option key={zone.id} value={zone.id}>{zone.name}</option>)}
+            </select></label>
+            <label><span>Asset type</span><select value={assetFilter} onChange={(event) => setAssetFilter(event.target.value)}>
+              <option value="">All assets</option>
+              <option value="device">Devices</option>
+              {mode !== "Topology" && <option value="service">Services</option>}
+              <option value="critical">Critical assets</option>
+            </select></label>
+            <label><span>Status</span><select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+              <option value="">All statuses</option>
+              {Object.entries(stateLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+            </select></label>
           </div>
-          {visibleFocus && (
-            <Inspector
-              asset={focusAsset}
-              graph={graph}
-              snap={snap}
-              device={snap.devices.find((d) => d.id === focus)}
-              tab={tab}
-              setTab={setTab}
-              onSelect={navigateToAsset}
-              onClose={() => setFocus(null)}
-              onInvestigate={onInvestigate}
-            />
-          )}
+          {isFiltered && <button type="button" className="link nx-clear" onClick={resetFilters}>Reset filters</button>}
+          <span className="nx-match-count" aria-live="polite">{matches.length} of {modelAssets.length} assets</span>
         </div>
-      </div>
+        {mode === "Response Impact" && (
+          <div className="nx-impact-bar">
+            {forecast ? <>
+              <label><span>Horizon result</span><select value={forecast.id} onChange={(event) => setForecastId(event.target.value)}>
+                {forecasts.map((item) => <option value={item.id} key={item.id}>{item.source === "preview" ? "Captured preview" : "Recorded"} · {Object.keys(item.actions).join(", ")}</option>)}
+              </select></label>
+              <div className="nx-horizons" role="group" aria-label="Forecast horizon">
+                {horizonSeconds.map((seconds) => <button type="button" className="nx-horizon-button" aria-pressed={horizon === seconds} key={seconds} onClick={() => setHorizon(seconds)}>{seconds} s</button>)}
+              </div>
+              <p>{forecast.source === "preview" ? "Captured preview" : "Recorded result"}{forecast.tick !== undefined ? " · window " + forecast.tick : ""} · {forecast.modelVersion} · Simulated seconds</p>
+            </> : <p><strong>No Horizon forecast for this run.</strong> Preview a response in Horizon to inspect its service impact.</p>}
+            <button type="button" className="link" onClick={() => onHorizon(planIncidentIds[0] ?? incident?.id)}>Open Horizon <ArrowUpRight size={14} /></button>
+          </div>
+        )}
+        <div className="nx-map-info">
+          <span>{mode === "Topology" ? "Modeled gateway paths. Physical links and traffic are unavailable."
+            : mode === "Service Dependencies" ? "Service relationships follow the campus dependency model."
+              : "Current health comes from the simulator. Forecasts are estimates for the selected Horizon response."}</span>
+          {selected && <button className="link nx-mobile-inspect" type="button" onClick={() => inspector.current?.focus()}>Asset details <ChevronRight size={14} /></button>}
+        </div>
+
+        <div className="nx-inspection-layout">
+          <div className={"nx-map " + (focus && layout.positions.has(focus) ? "nx-map-focused" : "")} aria-label="Network map" role="region">
+            <ReactFlowProvider key={layoutKey}>
+              <div className="nx-canvas">
+                <ReactFlow
+                  nodeTypes={nodeTypes} nodes={nodes} edges={edges}
+                  fitView fitViewOptions={fitOptions} minZoom={0.23} maxZoom={2.5}
+                  nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} deleteKeyCode={null}
+                  zoomOnScroll={false} zoomOnDoubleClick={false}
+                  onNodeClick={(_, node) => { if (node.type === "asset") setFocus(node.id); }}
+                  onPaneClick={() => setFocus("")}
+                  ariaLabelConfig={{ "node.a11yDescription.default": "Press Enter or Space to inspect this asset." }}
+                >
+                  <Background color="var(--nx-grid)" gap={17} size={0.9} />
+                </ReactFlow>
+                {matches.length === 0 && <p className="nx-empty-map" role="status">No assets match the current filters.</p>}
+              </div>
+              <div className="nx-map-footer">
+                <MapControls full={isFull} toggleFullscreen={() => void toggleFullscreen()} />
+                <LinkLegend mode={mode} focused={Boolean(focus && layout.positions.has(focus))} activeForecast={Boolean(forecast)} />
+              </div>
+            </ReactFlowProvider>
+          </div>
+          <section ref={inspector} tabIndex={-1} className="nx-inspector" aria-label="Selected asset">
+            {selected ? <NetworkInspector
+              key={selected.id + ":" + snap.run.id}
+              asset={selected} device={deviceById.get(selected.id)} state={stateById.get(selected.id)!}
+              graph={graph} paths={paths} snap={snap} visible={layout.positions.has(selected.id)}
+              forecast={forecast} horizon={horizon}
+              onSelect={chooseRelated} onClose={() => setFocus("")} onInvestigate={onInvestigate}
+            /> : <div className="nx-inspector-empty"><Focus size={23} /><h2>Asset details</h2><p>Select a device or service to inspect its evidence and relationships.</p></div>}
+          </section>
+        </div>
+      </section>
+      <AssetInventory snap={snap} onSelect={focusInventory} />
     </div>
   );
 }

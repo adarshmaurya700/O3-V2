@@ -118,6 +118,10 @@ class AnalystWorkflowTests(unittest.TestCase):
         self.assertEqual(self.policies(), [])
         rollback = next(event for event in timeline["events"] if event["event"] == "rolled_back")
         self.assertFalse(rollback["details"]["restored_previous_lease"])
+        group = self.store.response_evidence(inc["id"])["groups"][0]
+        self.assertEqual(group["group_id"], result["group_id"])
+        self.assertFalse(group["verification"]["verified"])
+        self.assertTrue(group["rollback"]["lease_set_restored"])
 
     def test_joint_action_requires_every_case_to_be_classified_and_owned(self):
         self.store.command("reset", {"seed": 2027}, actor=self.lead)

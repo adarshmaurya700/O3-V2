@@ -1,0 +1,7 @@
+.linked-alerts { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
+.linked-alerts li { display: grid; gap: 3px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 5px; }
+.linked-alerts li > span, .linked-alerts li > small { color: var(--muted); font-size: .78rem; }
+.linked-alerts a { display: inline-flex; align-items: center; gap: 4px; width: fit-content; max-width: 100%; overflow-wrap: anywhere; }
+.linked-alerts a svg { flex: none; }
+.linked-alert-pages { display: flex; align-items: center; gap: 5px; margin-top: 7px; }
+.linked-alert-pages small { margin-right: auto; }

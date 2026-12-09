@@ -19,22 +19,51 @@ from campus import (
     signature,
 )
 from detection import detector
+from response_interlock import current_effects, dependencies
 from telemetry import EPOCH, PROFILES, SCENARIOS, WINDOW, observe
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, seed INTEGER, tick INTEGER DEFAULT 0, running INTEGER DEFAULT 0, conditions TEXT DEFAULT '{}');
 CREATE TABLE IF NOT EXISTS samples(id INTEGER PRIMARY KEY, run INTEGER, tick INTEGER, device TEXT, scenario TEXT, body TEXT, flagged INTEGER, received_at TEXT, replayed_from INTEGER);
 CREATE INDEX IF NOT EXISTS device_samples ON samples(run,device,id);
+CREATE INDEX IF NOT EXISTS samples_by_run ON samples(run,id);
 CREATE TABLE IF NOT EXISTS incidents(id TEXT PRIMARY KEY, run INTEGER, device TEXT, kind TEXT, status TEXT, body TEXT);
 CREATE INDEX IF NOT EXISTS related ON incidents(run,device,kind,status);
+CREATE INDEX IF NOT EXISTS incidents_by_run ON incidents(run);
 CREATE TABLE IF NOT EXISTS leases(owner TEXT PRIMARY KEY,run INTEGER, device TEXT, action TEXT);
 CREATE TABLE IF NOT EXISTS audit(seq INTEGER PRIMARY KEY,run INTEGER,incident TEXT,tick INTEGER,event TEXT,details TEXT,occurred_at TEXT);
 CREATE INDEX IF NOT EXISTS incident_audit ON audit(incident,seq);
+CREATE INDEX IF NOT EXISTS audit_by_run ON audit(run,seq);
 CREATE TABLE IF NOT EXISTS requests(key TEXT PRIMARY KEY,payload TEXT,result TEXT);
 CREATE TABLE IF NOT EXISTS response_groups(id TEXT PRIMARY KEY,run INTEGER,state TEXT,body TEXT,created_tick INTEGER);
 CREATE TABLE IF NOT EXISTS response_group_members(group_id TEXT,owner TEXT,action TEXT,PRIMARY KEY(group_id,owner));
+CREATE INDEX IF NOT EXISTS response_groups_by_case ON response_group_members(owner,group_id);
 CREATE TABLE IF NOT EXISTS case_plans(id TEXT PRIMARY KEY,run INTEGER,actor TEXT,incident_ids TEXT,body TEXT,UNIQUE(run,actor,incident_ids));
 """
+ALERT_SCHEMA_VERSION = 1
+ALERT_MIGRATION = (
+    """CREATE TABLE alerts(
+        seq INTEGER PRIMARY KEY,
+        id TEXT NOT NULL UNIQUE,
+        run INTEGER NOT NULL REFERENCES runs(id),
+        sample_id INTEGER NOT NULL UNIQUE REFERENCES samples(id),
+        incident_id TEXT NOT NULL REFERENCES incidents(id),
+        device TEXT NOT NULL,
+        category TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        detection TEXT NOT NULL,
+        event_time TEXT NOT NULL,
+        received_at TEXT,
+        status TEXT NOT NULL DEFAULT 'new',
+        disposition TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""",
+    "CREATE INDEX alerts_by_run ON alerts(run,seq)",
+    "CREATE INDEX alerts_by_case ON alerts(run,incident_id,seq)",
+    "CREATE INDEX alerts_by_device ON alerts(run,device,seq)",
+)
 RECOVERY_CLEAN_WINDOWS = 3
 RECOVERY_CLEAN_DWELL_SECONDS = 10
 REMEDIATION_TYPES = {
@@ -60,13 +89,22 @@ def pack(obj):
     return json.dumps(obj, separators=(",", ":"), allow_nan=False)
 
 
+class InterlockRefusal(ValueError):
+    def __init__(self, decision):
+        super().__init__(decision["reason"])
+        self.decision = decision
+
+
 class Store:
     def __init__(self, path, *, analyst=False):
         self.path = Path(path)
         self.analyst = analyst
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.transaction() as db:
-            db.executescript(SCHEMA)
+            # Execute the DDL within BEGIN IMMEDIATE. executescript commits first.
+            for statement in SCHEMA.split(";"):
+                if statement.strip():
+                    db.execute(statement)
             columns = {
                 row["name"] for row in db.execute("PRAGMA table_info(samples)")
             }
@@ -77,12 +115,20 @@ class Store:
             if "occurred_at" not in {row["name"] for row in db.execute("PRAGMA table_info(audit)")}:
                 db.execute("ALTER TABLE audit ADD COLUMN occurred_at TEXT")
             db.execute("INSERT OR IGNORE INTO runs(id,seed) VALUES(1,2027)")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0:
+                for statement in ALERT_MIGRATION:
+                    db.execute(statement)
+                db.execute(f"PRAGMA user_version = {ALERT_SCHEMA_VERSION}")
+            elif version != ALERT_SCHEMA_VERSION:
+                raise RuntimeError("This database uses an unsupported O3 V2 schema version")
 
     @contextmanager
     def transaction(self, write=True):
         db = sqlite3.connect(self.path, timeout=25, isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
+            db.execute("PRAGMA foreign_keys = ON")
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
             db.commit()
@@ -116,11 +162,12 @@ class Store:
             for r in db.execute(query, params)
         ]
 
-    def log(self, db, run, incident, event, details):
+    def log(self, db, run, incident, event, details, *, occurred_at=None):
+        if occurred_at is None and self.analyst:
+            occurred_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         db.execute(
             "INSERT INTO audit(run,incident,tick,event,details,occurred_at) VALUES(?,?,?,?,?,?)",
-            (run["id"], incident, run["tick"], event, pack(details),
-             datetime.now(timezone.utc).isoformat(timespec="microseconds") if self.analyst else None),
+            (run["id"], incident, run["tick"], event, pack(details), occurred_at),
         )
 
     def transition(self, db, run, inc, status, **details):
@@ -329,6 +376,18 @@ class Store:
         self.save(db, run, inc)
         if existing and inc["state"] == "human_review" and not inc.get("lease_active"):
             self.recheck(db, run)
+        db.execute(
+            """INSERT INTO alerts(id,run,sample_id,incident_id,device,category,severity,
+                                  reason,detection,event_time,received_at,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(sample_id) DO NOTHING""",
+            (
+                "ALT-" + uuid4().hex, run["id"], sid, inc["id"], key, kind,
+                priority(key, row, detection, 1)["level"],
+                "The hybrid detector flagged this synthetic observation at its configured threshold.",
+                pack(detection), row["time"], received_at, received_at, received_at,
+            ),
+        )
         return {"sample": sid, "incident": inc}
 
     def recheck(self, db, run):
@@ -565,7 +624,7 @@ class Store:
         ]
         return sha256(pack(context).encode()).hexdigest()
 
-    def _reviewed_plan(self, db, run, incident_ids, actor, plan_id, approve):
+    def _reviewed_plan(self, db, run, incident_ids, actor, plan_id, approve, *, check_revision=True):
         if actor is None:
             raise PermissionError("Sign in as an analyst or lead")
         incidents = [self.get(db, run, identifier) for identifier in incident_ids]
@@ -578,22 +637,30 @@ class Store:
             (plan_id, run["id"], actor.username, pack(list(incident_ids))),
         ).fetchone()
         if entry is None:
+            if not check_revision:
+                return incidents, None
             raise ValueError("Calculate a fresh response plan before recording a decision")
         preview = json.loads(entry["body"])
-        if preview["revision"] != self._plan_revision(db, run, incident_ids):
+        if check_revision and preview["revision"] != self._plan_revision(db, run, incident_ids):
             raise ValueError("The case or its response context changed. Calculate a fresh plan")
-        if approve and preview["actions"] is None:
+        if check_revision and approve and preview["actions"] is None:
             raise ValueError("There is no safe response to approve")
+        if check_revision and approve and "plan" not in preview:
+            raise ValueError("Calculate a fresh response plan to record the exact approval evidence")
         return incidents, preview
 
-    def _record_response_decision(self, db, run, incidents, actor, plan_id, note, approve):
+    def _record_response_decision(self, db, run, incidents, actor, plan_id, note, approve, *, group_id=None):
         details = actor_details(actor) | {"note": decision_note(note), "plan_id": plan_id}
+        if group_id is not None:
+            details["group_id"] = group_id
+        occurred_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         event = "response_approved" if approve else "response_rejected"
         for inc in incidents:
             case_state(inc)["version"] += 1
-            self.log(db, run, inc["id"], event, details)
+            self.log(db, run, inc["id"], event, details, occurred_at=occurred_at)
             self.save(db, run, inc)
         db.execute("DELETE FROM case_plans WHERE id=?", (plan_id,))
+        return details | {"approved_at": occurred_at}
 
     def foresight_plan(self, incident_ids, actor=None):
         from foresight import engine
@@ -606,20 +673,137 @@ class Store:
             plan = self._joint_plan(db, run, incident_ids)
             if self.analyst:
                 plan_id = uuid4().hex
+                plan["plan_id"] = plan_id
+                incidents = [self.get(db, run, identifier) for identifier in incident_ids]
                 preview = {
                     "revision": self._plan_revision(db, run, incident_ids),
                     "tick": run["tick"],
                     "actions": plan["selected"]["actions"] if plan["selected"] else None,
+                    "cases": [
+                        {"id": inc["id"], "device": inc["device"], "sample_id": inc["last_sample"],
+                         "case_version": case_state(inc)["version"]}
+                        for inc in incidents
+                    ],
+                    "plan": plan,
+                    "observations": self._interlock_observations(db, run, incidents),
                 }
                 db.execute(
                     """INSERT INTO case_plans VALUES(?,?,?,?,?)
                        ON CONFLICT(run,actor,incident_ids) DO UPDATE SET id=excluded.id,body=excluded.body""",
                     (plan_id, run["id"], actor.username, pack(list(incident_ids)), pack(preview)),
                 )
-                plan["plan_id"] = plan_id
             return plan
 
+    @staticmethod
+    def _lease_rows(db, run_id):
+        return [dict(row) for row in db.execute(
+            "SELECT owner,run,device,action FROM leases WHERE run=? ORDER BY owner", (run_id,),
+        )]
+
+    @staticmethod
+    def _interlock_observations(db, run, incidents):
+        _, support = dependencies(incidents)
+        observations = {}
+        for device in support:
+            row = db.execute(
+                """SELECT id AS sample_id,tick,flagged FROM samples WHERE run=? AND device=?
+                   AND replayed_from IS NULL ORDER BY id DESC LIMIT 1""",
+                (run["id"], device),
+            ).fetchone()
+            if row is not None:
+                observations[device] = dict(row)
+        return observations
+
+    @staticmethod
+    def _active_group_overlap(db, run, ids):
+        return [dict(row) for row in db.execute(
+            """SELECT g.id AS group_id,m.owner AS incident_id,l.device,l.action FROM response_groups g
+               JOIN response_group_members m ON m.group_id=g.id
+               JOIN leases l ON l.owner=m.owner AND l.run=g.run AND l.action=m.action
+               WHERE g.run=? AND g.state IN ('active','active_review','partially_recovered')
+               AND m.owner IN (""" + ",".join("?" for _ in ids) + ") ORDER BY g.id,m.owner",
+            (run["id"], *ids),
+        )]
+
+    def _interlock_preflight(self, db, run, ids, incidents, preview, overlap):
+        stale = "The case or its response context changed. Calculate and approve a fresh plan"
+        if preview is None:
+            return "approval_revision", "Calculate a fresh response plan before recording a decision", {}
+        if "plan" not in preview:
+            return "approval_revision", "Calculate a fresh response plan to record the exact approval evidence", {}
+        if preview["actions"] is None:
+            return "approval_revision", "There is no safe response to approve. Review the evidence and calculate a fresh plan", {
+                "horizon_rejections": preview["plan"]["rejection_reasons"],
+            }
+        observations = self._interlock_observations(db, run, incidents)
+        active_incidents = [self.read_incident(row["body"]) for row in db.execute(
+            "SELECT i.id,i.body FROM incidents i JOIN leases l ON l.owner=i.id AND l.run=i.run WHERE i.run=? ORDER BY l.owner",
+            (run["id"],),
+        ) if row["id"] not in ids]
+        actual_revision = self._plan_revision(db, run, ids)
+        evidence = current_effects(
+            incidents, preview["actions"], self._lease_rows(db, run["id"]), active_incidents,
+            json.loads(run["conditions"]), preview, observations,
+        ) | {
+            "active_response_groups": overlap,
+            "approved_actions": preview["actions"],
+            "observations": observations,
+            "approved_revision": preview["revision"], "current_revision": actual_revision,
+            "approved_cases": preview["cases"],
+            "current_cases": [
+                {"id": inc["id"], "device": inc["device"], "sample_id": inc["last_sample"],
+                 "case_version": case_state(inc)["version"]}
+                for inc in incidents
+            ],
+        }
+        safety = evidence["service_safety"]
+        if overlap:
+            return "overlapping_actions", "Roll back the active joint response group before applying an overlapping plan", evidence
+        if evidence["device_changes"] or evidence["new_flags"]:
+            return "device_state", stale + " because a target or supporting device changed", evidence
+        if not safety["relative_safe"]:
+            return "combined_service_limits", stale + " because the combined controls breach a service limit", evidence
+        if safety["requires_human_review"]:
+            return "combined_service_limits", "An affected service is already below its floor. Review and approve a fresh plan", evidence
+        overlapping_ids = {item["incident_id"] for item in evidence["overlapping_actions"]}
+        if any(risk > evidence["risk_limit"] for id, risk in evidence["combined_residual_risk"].items() if id in overlapping_ids):
+            return "combined_risk_limit", "An overlapping incident exceeds the combined residual risk limit. Review and approve a fresh plan", evidence
+        if preview["revision"] != actual_revision:
+            old_leases = sorted(tuple(row) for row in preview["plan"]["scenario_snapshot"]["active_leases"])
+            remaining = sorted(self.leases(db, run["id"], ids))
+            if old_leases != remaining and evidence["overlapping_actions"]:
+                return "overlapping_actions", stale + " because actions sharing a service changed", evidence
+            return "approval_revision", stale, evidence
+        return None, None, evidence
+
+    def _record_interlock(self, db, run, incidents, actor, plan_id, stage, outcome, check, reason, evidence, group_id=None):
+        decision = actor_details(actor) | {
+            "plan_id": plan_id, "incident_ids": [inc["id"] for inc in incidents],
+            "stage": stage, "outcome": outcome, "check": check, "reason": reason, "evidence": evidence,
+        }
+        if group_id is not None:
+            decision["group_id"] = group_id
+        for inc in incidents:
+            self.log(db, run, inc["id"], "interlock_decision", decision)
+            if outcome == "blocked" and "human_review" in TRANSITIONS.get(inc["state"], ()):
+                self.transition(db, run, inc, "human_review", reason=reason, plan_id=plan_id)
+                self.save(db, run, inc)
+        if outcome == "blocked":
+            db.execute(
+                "DELETE FROM case_plans WHERE id=? AND run=? AND actor=? AND incident_ids=?",
+                (plan_id, run["id"], actor.username, pack(decision["incident_ids"])),
+            )
+        return decision
+
     def apply_joint(self, incident_ids, request_id=None, context=None, *, actor=None, plan_id=None, note=None):
+        result = self._apply_joint(incident_ids, request_id, context, actor=actor, plan_id=plan_id, note=note)
+        decision = result.get("interlock")
+        if decision and decision["outcome"] == "blocked":
+            # A refusal is a durable outcome. Raise only after the transaction commits it.
+            raise InterlockRefusal(decision)
+        return result
+
+    def _apply_joint(self, incident_ids, request_id=None, context=None, *, actor=None, plan_id=None, note=None):
         from foresight import engine, verify_joint
 
         if self.analyst and (actor is None or not plan_id):
@@ -654,28 +838,63 @@ class Store:
             run = self.current(db)
             requested_ids = tuple(incident_ids)
             if self.analyst:
-                _, preview = self._reviewed_plan(db, run, requested_ids, actor, plan_id, approve=True)
+                approved_cases, preview = self._reviewed_plan(
+                    db, run, requested_ids, actor, plan_id, approve=True, check_revision=False,
+                )
+                decision_note(note)
+                overlap = self._active_group_overlap(db, run, requested_ids)
+                check, reason, evidence = self._interlock_preflight(
+                    db, run, requested_ids, approved_cases, preview, overlap,
+                )
+
+                def refuse(check, reason):
+                    decision = self._record_interlock(
+                        db, run, approved_cases, actor, plan_id, "preflight", "blocked", check, reason, evidence,
+                    )
+                    return cache({"state": "human_review", "interlock": decision})
+
+                if check:
+                    return refuse(check, reason)
             else:
                 preview = None
-            if requested_ids and db.execute(
-                """SELECT 1 FROM response_groups g
-                   JOIN response_group_members m ON m.group_id=g.id
-                   JOIN leases l ON l.owner=m.owner AND l.run=g.run AND l.action=m.action
-                   WHERE g.run=? AND g.state IN ('active','active_review','partially_recovered')
-                   AND m.owner IN (""" + ",".join("?" for _ in requested_ids) + ") LIMIT 1",
-                (run["id"], *requested_ids),
-            ).fetchone():
-                raise ValueError("Roll back the active joint response group before applying an overlapping plan")
-            plan = self._joint_plan(
-                db, run, incident_ids, context=context,
-                planning_tick=preview["tick"] if preview else None,
-            )
+                if requested_ids and self._active_group_overlap(db, run, requested_ids):
+                    raise ValueError("Roll back the active joint response group before applying an overlapping plan")
+            try:
+                plan = self._joint_plan(
+                    db, run, incident_ids, context=context,
+                    planning_tick=preview["tick"] if preview else None,
+                )
+            except ValueError as exc:
+                if preview is None:
+                    raise
+                return refuse("device_state", str(exc) + ". Review and approve a fresh plan")
             ids = tuple(plan["scenario_snapshot"]["incident_ids"])
             incidents = [self.get(db, run, identifier) for identifier in ids]
             if preview:
+                model = {key: plan[key] for key in ("model_version", "forecast_method")}
+                reviewed_model = {key: preview["plan"].get(key) for key in model}
+                if model != reviewed_model:
+                    evidence["model_change"] = {"before": reviewed_model, "after": model}
+                    return refuse("approval_revision", "The Horizon model or forecast method changed. Calculate and approve a fresh plan")
+                reviewed_context = preview["plan"]["scenario_snapshot"]["context"]
+                current_context = plan["scenario_snapshot"]["context"]
+                if pack(reviewed_context) != pack(current_context):
+                    evidence["simulation_context_change"] = {"before": reviewed_context, "after": current_context}
+                    return refuse("approval_revision", "The reviewed simulation context changed. Calculate and approve a fresh plan")
+                candidate = next((row for row in plan["candidates"] if row["actions"] == preview["actions"]), None)
+                if candidate is not None:
+                    evidence["horizon"] = {
+                        "risk_budget_ok": candidate["risk_budget_ok"],
+                        "relative_service_safe": candidate["relative_service_safe"],
+                        "requires_human_review": candidate["requires_human_review"],
+                        "counterfactual": candidate["simulated_counterfactual"], "model_version": plan["model_version"],
+                    }
+                    if not candidate["relative_service_safe"] or candidate["requires_human_review"]:
+                        return refuse("combined_service_limits", "The approved actions breach a Horizon service limit. Calculate and approve a fresh plan")
+                    if not candidate["risk_budget_ok"]:
+                        return refuse("combined_risk_limit", "The approved actions breach the Horizon residual risk limit. Calculate and approve a fresh plan")
                 if plan["selected"] is None or plan["selected"]["actions"] != preview["actions"]:
-                    raise ValueError("The proposed action changed. Calculate and approve a fresh plan")
-                self._record_response_decision(db, run, incidents, actor, plan_id, note, approve=True)
+                    return refuse("approval_revision", "The proposed action changed. Calculate and approve a fresh plan")
             if plan["selected"] is None:
                 for inc in incidents:
                     reason = "; ".join(plan["rejection_reasons"]) or (
@@ -702,15 +921,8 @@ class Store:
 
             selected = plan["selected"]
             actions = dict(selected["actions"])
-            previous = [
-                dict(row)
-                for row in db.execute(
-                    "SELECT owner,run,device,action FROM leases WHERE run=? AND owner IN ("
-                    + ",".join("?" for _ in ids)
-                    + ") ORDER BY owner",
-                    (run["id"], *ids),
-                )
-            ]
+            before_leases = self._lease_rows(db, run["id"])
+            previous = [lease for lease in before_leases if lease["owner"] in ids]
             if not self.analyst and len(previous) != len(ids):
                 raise ValueError("Every joint incident must own a response lease")
             base_leases = self.leases(db, run["id"], ids)
@@ -719,6 +931,23 @@ class Store:
 
             group_id = "O3G-" + uuid4().hex[:16]
             selected_candidate = dict(selected)
+            approval = None
+            interlock = []
+            if preview:
+                decision = self._record_response_decision(
+                    db, run, incidents, actor, plan_id, note, approve=True, group_id=group_id,
+                )
+                approval = decision | {
+                    "revision": preview["revision"],
+                    "reviewed_tick": preview["tick"],
+                    "cases": preview["cases"],
+                    "plan": preview["plan"],
+                }
+                interlock.append(self._record_interlock(
+                    db, run, incidents, actor, plan_id, "preflight", "allowed", "preflight_passed",
+                    "The exact approved actions passed the current device, overlap, risk and service checks",
+                    evidence, group_id,
+                ))
             db.execute(
                 "DELETE FROM leases WHERE run=? AND owner IN ("
                 + ",".join("?" for _ in ids)
@@ -738,6 +967,7 @@ class Store:
                             "incident_ids": list(ids),
                             "actions": actions,
                             "previous_leases": previous,
+                            "approval": approval,
                             "plan": {
                                 "model_version": plan["model_version"],
                                 "forecast_method": plan["forecast_method"],
@@ -815,6 +1045,7 @@ class Store:
                 verification_seeds=(300_007, 300_180, 300_353),
                 context=plan["scenario_snapshot"]["context"],
             )
+            verified_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
             group_state = (
                 "verification_failed_restored"
                 if not verification["verified"]
@@ -822,6 +1053,7 @@ class Store:
                 if verification["prediction_disagreement"]
                 else "active"
             )
+            automatic_rollback = None
             if not verification["verified"]:
                 db.execute(
                     "DELETE FROM leases WHERE run=? AND owner IN ("
@@ -839,6 +1071,18 @@ class Store:
                             lease["action"],
                         ),
                     )
+                restored = self._lease_rows(db, run["id"])
+                if restored != before_leases:
+                    raise RuntimeError("Atomic joint rollback could not restore prior leases")
+                automatic_rollback = {
+                    "reason": "Independent temporal verification failed",
+                    "recorded_at": datetime.now(timezone.utc).isoformat(timespec="microseconds"),
+                    "lease_set_restored": True,
+                    "verified": True,
+                    "previous_leases": previous,
+                    "restored_leases": restored,
+                    "source": "atomic SQLite joint lease rollback",
+                }
                 for inc in incidents:
                     old = previous_by_owner.get(inc["id"])
                     if inc["state"] in ("contained", "human_review"):
@@ -917,6 +1161,38 @@ class Store:
                 ).fetchone()["body"]
             )
             body["verification"] = verification
+            body["verified_at"] = verified_at
+            if automatic_rollback:
+                body["rollback"] = automatic_rollback
+            if preview:
+                if automatic_rollback:
+                    outcome = "rolled_back"
+                    failure = (
+                        "Independent verification exceeded the residual risk limit"
+                        if verification.get("risk_budget_safe") is False
+                        else "Independent verification failed a service floor"
+                        if verification.get("relative_service_safe") is False or verification.get("requires_human_review")
+                        else "Independent verification failed"
+                    )
+                    reason = failure + ". The prior control state was restored"
+                elif verification["prediction_disagreement"]:
+                    outcome = "review"
+                    reason = "Independent verification passed safety checks but disagreed with the predicted service outcome"
+                else:
+                    outcome = "verified"
+                    reason = "Independent verification passed the risk and service safety checks"
+                observed = {key: verification[key] for key in (
+                    "verified", "risk_budget_safe", "relative_service_safe", "requires_human_review",
+                    "residual_budget", "observed_mean_residual_60s", "observed_mean_services_60s",
+                    "observed_floor_breaches", "prediction_disagreement", "seeds",
+                ) if key in verification}
+                if automatic_rollback:
+                    observed["lease_set_restored"] = automatic_rollback["lease_set_restored"]
+                interlock.append(self._record_interlock(
+                    db, run, incidents, actor, plan_id, "verification", outcome, "independent_verification",
+                    reason, observed, group_id,
+                ))
+                body["interlock"] = interlock
             db.execute(
                 "UPDATE response_groups SET state=?,body=? WHERE id=?",
                 (group_state, pack(body), group_id),
@@ -944,6 +1220,7 @@ class Store:
                     "actions": actions,
                     "verification": verification,
                     "plan": self._joint_plan_response(plan),
+                    "interlock_decisions": interlock,
                     "incidents": [
                         self.get(db, run, identifier) for identifier in ids
                     ],
@@ -1016,6 +1293,9 @@ class Store:
             "source": "atomic SQLite joint lease rollback",
         }
         readback["verified"] = bool(readback["lease_set_restored"])
+        occurred_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        if actor:
+            readback |= actor_details(actor) | {"recorded_at": occurred_at}
         for owner in owners:
             inc = self.get(db, run, owner)
             previous_lease = next(
@@ -1041,7 +1321,8 @@ class Store:
                 run,
                 owner,
                 "joint_response_rolled_back",
-                {"group_id": group_id, **readback} | (actor_details(actor) if actor else {}),
+                {"group_id": group_id, **readback},
+                occurred_at=occurred_at if self.analyst else None,
             )
             self.save(db, run, inc)
         body["rollback"] = readback
@@ -1055,6 +1336,7 @@ class Store:
             None,
             "joint_response_rolled_back",
             {"group_id": group_id, **readback},
+            occurred_at=occurred_at if self.analyst else None,
         )
         if not readback["verified"]:
             raise RuntimeError("Atomic joint rollback could not restore prior leases")
@@ -1384,15 +1666,49 @@ class Store:
                 audit=audit,
             )
 
-    def timeline(self, id):
+    def response_evidence(self, incident_id, run_id=None):
         with self.transaction(False) as db:
-            inc = self.get(db, self.current(db), id)
+            rid = self.current(db)["id"] if run_id is None else run_id
+            if not db.execute("SELECT 1 FROM incidents WHERE id=? AND run=?", (incident_id, rid)).fetchone():
+                raise KeyError("Incident not found in the selected run")
+            rows = db.execute(
+                """SELECT g.id,g.run,g.state,g.body FROM response_group_members AS m
+                   JOIN response_groups AS g ON g.id=m.group_id
+                   WHERE m.owner=? AND g.run=? ORDER BY g.rowid DESC""",
+                (incident_id, rid),
+            )
+            groups = []
+            for row in rows:
+                body = json.loads(row["body"])
+                groups.append({
+                    "group_id": row["id"], "run": row["run"], "state": row["state"],
+                    "incident_ids": body["incident_ids"], "actions": body["actions"],
+                    "approval": body.get("approval"), "verification": body.get("verification"),
+                    "verified_at": body.get("verified_at"), "rollback": body.get("rollback"),
+                    "interlock": body.get("interlock", []),
+                })
+            return {"groups": groups}
+
+    def timeline(self, id, run_id=None):
+        with self.transaction(False) as db:
+            rid = self.current(db)["id"] if run_id is None else run_id
+            row = db.execute(
+                """SELECT i.body,s.received_at AS receipt FROM incidents AS i
+                   LEFT JOIN samples AS s ON s.id=json_extract(i.body, '$.last_sample') AND s.run=i.run AND s.device=i.device
+                   WHERE i.id=? AND i.run=?""",
+                (id, rid),
+            ).fetchone()
+            if row is None:
+                raise KeyError("Incident not found in the selected run")
+            inc = self.read_incident(row["body"])
+            if row["receipt"] is not None:
+                inc["received_at"] = row["receipt"]
             return dict(
                 incident=inc,
                 events=[
                     dict(r) | {"details": json.loads(r["details"])}
                     for r in db.execute(
-                        "SELECT * FROM audit WHERE incident=? ORDER BY seq", (id,)
+                        "SELECT * FROM audit WHERE run=? AND incident=? ORDER BY seq", (rid, id)
                     )
                 ],
             )
