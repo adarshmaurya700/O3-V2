@@ -16,7 +16,7 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 O3V2_DEPLOYMENT=1 \
 COPY requirements-lock.txt ./
 RUN pip install --disable-pip-version-check --no-cache-dir -r requirements-lock.txt
 RUN mkdir -p /app/.runtime
-COPY local_runtime.py analyst_cases.py analyst_identity.py api.py arena.py campus.py console_api.py deployment_access.py detection.py foresight.py graph_engine.py graph_lab.py o3.py operations.py telemetry.py temporal.py ./
+COPY local_runtime.py analyst_cases.py analyst_identity.py api.py arena.py campus.py console_api.py deployment_access.py detection.py foresight.py gateway_investigation.py graph_engine.py graph_lab.py o3.py operations.py response_interlock.py telemetry.py temporal.py ./
 COPY results/final/study/benchmark.json ./results/benchmark.json
 COPY --from=frontend /build/out ./frontend/out
 EXPOSE 10000
