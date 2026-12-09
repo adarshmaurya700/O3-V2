@@ -662,16 +662,17 @@ class Store:
         db.execute("DELETE FROM case_plans WHERE id=?", (plan_id,))
         return details | {"approved_at": occurred_at}
 
-    def foresight_plan(self, incident_ids, actor=None):
+    def foresight_plan(self, incident_ids, actor=None, *, review_only=False):
         from foresight import engine
 
-        if self.analyst and actor is None:
+        if self.analyst and actor is None and not review_only:
             raise PermissionError("Sign in as an analyst or lead")
         engine()
-        with self.transaction(self.analyst) as db:
+        record_preview = self.analyst and not review_only
+        with self.transaction(record_preview) as db:
             run = self.current(db)
             plan = self._joint_plan(db, run, incident_ids)
-            if self.analyst:
+            if record_preview:
                 plan_id = uuid4().hex
                 plan["plan_id"] = plan_id
                 incidents = [self.get(db, run, identifier) for identifier in incident_ids]

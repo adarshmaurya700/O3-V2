@@ -44,6 +44,14 @@ class AnalystIdentityTests(unittest.TestCase):
         def actor(request: Request):
             return asdict(request.state.actor)
 
+        @app.post("/api/foresight/plan")
+        def preview(request: Request):
+            return {"review_only": getattr(request.state, "review_only", False)}
+
+        @app.get("/evidence")
+        def evidence():
+            return {"source": "simulation"}
+
         configure_demo_access(app, self.frontend)
         return app
 
@@ -93,6 +101,28 @@ class AnalystIdentityTests(unittest.TestCase):
             with self.subTest(setting=key), patch.dict("os.environ", self.config | {key: value}, clear=True):
                 with self.assertRaises(RuntimeError):
                     self.app()
+
+    def test_judge_link_opens_evidence_and_previews_without_operator_permissions(self):
+        token = "J" * 43
+        with patch.dict("os.environ", self.config | {"O3V2_JUDGE_REVIEW_TOKEN": token}, clear=True):
+            with TestClient(self.app(), base_url=self.origin) as client:
+                self.assertEqual(client.get("/evidence").status_code, 401)
+                review_page = client.get("/review")
+                self.assertEqual(review_page.status_code, 200)
+                self.assertNotIn("www-authenticate", review_page.headers)
+                headers = {"Origin": self.origin, REVIEW_TOKEN_HEADER: self.config["O3V2_REVIEW_TOKEN"]}
+                self.assertEqual(client.post("/review", headers=headers).status_code, 403)
+                headers[REVIEW_TOKEN_HEADER] = token
+                self.assertEqual(client.post("/review", headers={**headers, "Origin": "https://other.test"}).status_code, 403)
+                self.assertEqual(client.post("/review", headers=headers).status_code, 204)
+                self.assertEqual(client.get("/evidence").json(), {"source": "simulation"})
+                self.assertEqual(client.post("/api/foresight/plan").status_code, 403)
+                same_origin = {"Origin": self.origin}
+                self.assertEqual(client.post("/api/foresight/plan", headers=same_origin).json(), {"review_only": True})
+                for path in ("/actor", "/api/reset", "/api/foresight/apply", "/api/foresight/groups/1/rollback"):
+                    with self.subTest(path=path):
+                        self.assertEqual(client.post(path, headers=same_origin).status_code, 403)
+                self.assertEqual(client.post("/actor", auth=self.lead_auth).json()["role"], "lead")
 
 
 if __name__ == "__main__":

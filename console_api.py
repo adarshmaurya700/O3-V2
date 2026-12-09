@@ -525,7 +525,10 @@ def foresight_model():
 @router.post("/foresight/plan")
 def foresight_plan(body: IncidentSet, request: Request):
     try:
-        return store().foresight_plan(body.incident_ids, getattr(request.state, "actor", None))
+        return store().foresight_plan(
+            body.incident_ids, getattr(request.state, "actor", None),
+            review_only=getattr(request.state, "review_only", False),
+        )
     except KeyError as e:
         raise HTTPException(404, str(e)) from e
     except PermissionError as e:

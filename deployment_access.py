@@ -22,6 +22,7 @@ from analyst_identity import Actor, configured_accounts, workflow_enabled
 SESSION_COOKIE = "o3v2_demo_session"
 SESSION_SECONDS = 8 * 60 * 60
 REVIEW_TOKEN_HEADER = "X-O3V2-Review-Token"
+REVIEW_PREVIEW_PATH = "/api/foresight/plan"
 
 REVIEW_SCRIPT = """
 const token = location.hash.slice(1);
@@ -63,6 +64,7 @@ class _Identity:
     actor: Actor | None
     credentials: bytes = field(repr=False)
     session_key: bytes = field(repr=False)
+    review_only: bool = False
 
 
 class DemoAccess:
@@ -74,18 +76,23 @@ class DemoAccess:
     ):
         self.app = app
         self.origin = origin
+        self.review_token = review_token.encode("utf-8")
         signing_secret = session_key or secrets.token_bytes(32)
         if analyst_accounts:
             self.identities = tuple(
                 self._identity(actor, actor.username, account_password, signing_secret)
                 for actor, account_password in analyst_accounts.items()
             )
-            self.review_token = b""
+            self.review_identity = None
+            if self.review_token:
+                key = hmac.digest(signing_secret, b"o3-judge-review:" + self.review_token, "sha256")
+                self.review_identity = _Identity(None, b"", key, review_only=True)
+                self.identities += (self.review_identity,)
             self.realm = "O3 analyst workflow"
             self.sign_in_message = "Analyst workflow sign-in required"
         else:
             self.identities = (self._identity(None, username, password, signing_secret),)
-            self.review_token = review_token.encode("utf-8")
+            self.review_identity = self.identities[0]
             self.realm = "O3 evaluator demo"
             self.sign_in_message = "Evaluator sign-in required"
 
@@ -121,7 +128,8 @@ class DemoAccess:
         except (binascii.Error, ValueError):
             return None
         return next(
-            (identity for identity in self.identities if hmac.compare_digest(credentials, identity.credentials)), None
+            (identity for identity in self.identities if not identity.review_only
+             and hmac.compare_digest(credentials, identity.credentials)), None
         )
 
     def _session_cookie(self, identity):
@@ -154,7 +162,7 @@ class DemoAccess:
             return JSONResponse(
                 {"detail": "Invalid review link"}, status_code=403, headers=response_headers
             )
-        response_headers["Set-Cookie"] = self._session_cookie(self.identities[0])
+        response_headers["Set-Cookie"] = self._session_cookie(self.review_identity)
         return Response(status_code=204, headers=response_headers)
 
     async def __call__(self, scope, receive, send):
@@ -187,9 +195,19 @@ class DemoAccess:
             return
 
         if method not in ("GET", "HEAD", "OPTIONS"):
+            if identity.review_only and (method, scope["path"]) != ("POST", REVIEW_PREVIEW_PATH):
+                response = JSONResponse(
+                    {"detail": "Judge access permits inspection and Horizon previews"},
+                    status_code=403,
+                    headers={"Cache-Control": "no-store"},
+                )
+                await response(scope, receive, send)
+                return
             origin = headers.get("origin")
             fetch_site = headers.get("sec-fetch-site")
-            needs_origin = origin is not None or (identity.actor is not None and basic_identity is None)
+            needs_origin = origin is not None or identity.review_only or (
+                identity.actor is not None and basic_identity is None
+            )
             if (needs_origin and origin != self.origin) or fetch_site in ("cross-site", "same-site"):
                 response = JSONResponse(
                     {"detail": "Demo commands require the application origin"},
@@ -201,6 +219,8 @@ class DemoAccess:
 
         if identity.actor is not None:
             scope.setdefault("state", {})["actor"] = identity.actor
+        if identity.review_only:
+            scope.setdefault("state", {})["review_only"] = True
 
         async def private_response(message):
             if message["type"] == "http.response.start":
@@ -238,16 +258,18 @@ def configure_demo_access(app, frontend_path):
     if (analyst_mode or session_key) and len(session_key) < 32:
         raise RuntimeError("Configure O3V2_SESSION_KEY with at least 32 random bytes")
     if analyst_mode:
+        token_key = "O3V2_JUDGE_REVIEW_TOKEN"
         options = {"analyst_accounts": configured_accounts()}
     else:
         username = os.getenv("O3V2_DEMO_USER", "evaluator")
         password = os.getenv("O3V2_DEMO_PASSWORD", "")
         if not username or ":" in username or len(password) < 8:
             raise RuntimeError("Configure a valid O3V2_DEMO_USER and O3V2_DEMO_PASSWORD of at least 8 characters")
-        review_token = os.getenv("O3V2_REVIEW_TOKEN", "")
-        if review_token and not re.fullmatch(r"[A-Za-z0-9_-]{43}", review_token):
-            raise RuntimeError("Configure O3V2_REVIEW_TOKEN as a 32-byte URL-safe token without padding")
-        options = {"username": username, "password": password, "review_token": review_token}
+        token_key = "O3V2_REVIEW_TOKEN"
+        options = {"username": username, "password": password}
+    review_token = os.getenv(token_key, "")
+    if review_token and not re.fullmatch(r"[A-Za-z0-9_-]{43}", review_token):
+        raise RuntimeError(f"Configure {token_key} as a 32-byte URL-safe token without padding")
 
     path_value = os.getenv("O3V2_DB")
     db_path = Path(path_value) if path_value else None
@@ -257,5 +279,6 @@ def configure_demo_access(app, frontend_path):
         raise RuntimeError("Build the static O3 console before starting the hosted demo")
 
     app.add_middleware(
-        DemoAccess, origin=f"{url.scheme}://{url.netloc}", session_key=session_key, **options
+        DemoAccess, origin=f"{url.scheme}://{url.netloc}", session_key=session_key,
+        review_token=review_token, **options,
     )

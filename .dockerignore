@@ -11,11 +11,13 @@
 !deployment_access.py
 !detection.py
 !foresight.py
+!gateway_investigation.py
 !graph_engine.py
 !graph_lab.py
 !local_runtime.py
 !o3.py
 !operations.py
+!response_interlock.py
 !telemetry.py
 !temporal.py
 !frontend/
